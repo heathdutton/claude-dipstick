@@ -1254,6 +1254,39 @@ fi
 # A $(( )) error inside that block abandons it before its exit, and the agent panel would get the main line instead.
 [ "$payload_is_subagent" = 1 ] && exit 0
 
+# How long the claude process drawing this line has been up, in claude_up (blank when none turns up), and whether its
+# command line switched ultracode on, in claude_ultra_launch. The statusline runs under claude itself or a shell or two
+# beneath it, so a few hops up from $PPID is enough. etime rather than lstart: lstart spells the day and month in the
+# locale's words. Matched on argv[0] for the native binary and on the package path for an npm install, whose argv[0]
+# is node. One ps per hop, so only a transcript ending on an enter asks.
+claude_uptime() {
+  claude_up="" claude_ultra_launch=0
+  local pid=$PPID hops=0 ps_line ppid etime cmd argv0 d=0 h=0 m s
+  while [ "$hops" -lt 4 ] && [ "${pid:-0}" -gt 1 ]; do
+    ps_line=$(ps -ww -o ppid=,etime=,command= -p "$pid" 2>/dev/null) || return 0
+    read -r ppid etime cmd <<EOF
+$ps_line
+EOF
+    argv0=${cmd%% *}; argv0=${argv0##*/}
+    case "$argv0|$cmd" in
+      'claude|'*|*@anthropic-ai/claude-code/*) ;;
+      *) pid=$ppid; hops=$((hops + 1)); continue ;;
+    esac
+    # [[dd-]hh:]mm:ss
+    case "$etime" in *-*) d=${etime%%-*}; etime=${etime#*-} ;; esac
+    case "$etime" in *:*) ;; *) return 0 ;; esac
+    m=${etime%:*}; s=${etime##*:}
+    case "$m" in *:*) h=${m%%:*}; m=${m#*:} ;; esac
+    case "$d$h$m$s" in *[!0-9]*) return 0 ;; esac
+    claude_up=$((10#$d * 86400 + 10#$h * 3600 + 10#$m * 60 + 10#$s))
+    case "$cmd" in
+      *'"ultracode":true'*|*'"ultracode": true'*|*'--effort ultracode'*|*'--effort=ultracode'*) claude_ultra_launch=1 ;;
+    esac
+    return 0
+  done
+  return 0
+}
+
 # Build components (without separators)
 
 # Which repo the git elements describe.
@@ -1273,9 +1306,15 @@ if [ -n "$payload_transcript" ] && { [ "$show_active_repo" = "1" ] || [ "$show_u
   # The whole file, not its tail. The edits that matter are often thousands of turns back... in a real ticket session
   # the last 256KB of a 2.7MB transcript held no edit at all and the answer sat near the start.
   #
-  # Ultracode isn't in the payload. Claude Code attaches ultra_effort_enter to the prompt that turns it on, again every
-  # so many prompts while it stays on, and ultra_effort_exit once it's off, then reads its own state off the last one.
-  # So does this, which is why the mark lands with the next prompt rather than the /effort toggle.
+  # Ultracode isn't in the payload. Claude Code holds it in memory and only logs it to the transcript, on the next
+  # prompt: an ultra_effort_enter once it's on, a sparse one again every so many user records while it stays on, and an
+  # ultra_effort_exit once it's off. That's why the mark lands with the next prompt rather than the /effort toggle.
+  #
+  # Nothing reads those markers back. Every process start takes ultracode from its flags and settings, so a resumed
+  # session starts with it off. The exit only gets written when the old enter is among what the resume reloaded, and a
+  # resume reloads from the last compaction, so a compaction between the enter and a restart leaves the file ending
+  # on an enter for good. So the last marker only counts if the running claude wrote it, which its age against the
+  # process's uptime settles. A stale enter shows only when the process itself was launched into ultracode.
   #
   # One perl slurp answers both. BSD grep runs ~160MB/s and a second pattern is a second pass: grep alone took 30ms on
   # a 2MB transcript and 460ms on a 72MB one, perl does both in 18ms and 45ms. Fast enough that there's no cache to
@@ -1284,17 +1323,40 @@ if [ -n "$payload_transcript" ] && { [ "$show_active_repo" = "1" ] || [ "$show_u
   # On stdin, not as a path. Endpoint security (Jamf Protect, measured) holds `perl -e` opening a big file by name for
   # ~400ms at 5% CPU, and a redirect bash opens costs nothing extra.
   if command -v perl >/dev/null 2>&1; then
-    transcript_last=$(LC_ALL=C perl -e 'local $/; my $t = <STDIN>; my ($u, $e) = ("", "");
-      $u = $1 while $t =~ /"attachment":\{"type":"ultra_effort_(e[nx])/g;
+    # Prints kind, age in seconds (blank on a marker with no timestamp) and the edit's path, tab-separated. The age is
+    # taken off CLAUDE_STATUSLINE_NOW like every other clock here, and Time::Local only loads when a marker has a time.
+    transcript_last=$(LC_ALL=C perl -e 'local $/; my $t = <STDIN>; my ($u, $e, @ts) = ("", "");
+      ($u, @ts) = ($1, $2, $3, $4, $5, $6, $7) while $t =~ /"attachment":\{"type":"ultra_effort_(e[nx])[^}]*\}
+                           (?:[^\n]*?"timestamp":"(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d))?/gx;
       $e = $1 while $t =~ /"name":"(?:Edit|Write|MultiEdit|NotebookEdit)","input":\{
                            [^}]*"(?:file|notebook)_path":"([^"]*)"/gx;
-      print "$u\t$e"' 2>/dev/null < "$payload_transcript")
+      my $age = "";
+      if (defined $ts[0]) {
+        require Time::Local;
+        my $now = ($ENV{CLAUDE_STATUSLINE_NOW} // "") =~ /^\d+$/ ? $ENV{CLAUDE_STATUSLINE_NOW} : time;
+        $age = $now - Time::Local::timegm($ts[5], $ts[4], $ts[3], $ts[2], $ts[1] - 1, $ts[0]);
+      }
+      print "$u\t$age\t$e"' 2>/dev/null < "$payload_transcript")
   else
-    transcript_last=$'\t'$(grep -o \
+    transcript_last=$'\t\t'$(grep -o \
       '"name":"\(Edit\|Write\|MultiEdit\|NotebookEdit\)","input":{[^}]*"\(file\|notebook\)_path":"[^"]*"' \
       "$payload_transcript" 2>/dev/null | tail -1)
   fi
-  [ "$show_ultracode" = "1" ] && [ "${transcript_last%%$'\t'*}" = "en" ] && ultracode_on=1
+  ultra_kind=${transcript_last%%$'\t'*}
+  transcript_last=${transcript_last#*$'\t'}
+  ultra_age=${transcript_last%%$'\t'*}
+  if [ "$show_ultracode" = "1" ] && [ "$ultra_kind" = "en" ]; then
+    ultracode_on=1
+    # A marker with no time (or no claude above us) keeps last-marker-wins. Five seconds absorbs etime's rounding.
+    case "$ultra_age" in
+      ''|*[!0-9-]*) ;;
+      *)
+        claude_uptime
+        [ -n "$claude_up" ] && [ "$ultra_age" -gt $((claude_up + 5)) ] && [ "$claude_ultra_launch" != 1 ] \
+          && ultracode_on=0
+        ;;
+    esac
+  fi
   if [ "$show_active_repo" = "1" ]; then
     active_file=${transcript_last#*$'\t'}
     active_file=${active_file##*_path\":\"}

@@ -132,8 +132,10 @@ Haiku sends no effort level, so it gets no chevrons.
 ultracode is on and the model's been told to run a workflow for anything substantive. It's a switch, not a sixth
 level, so it sits beside whatever level you're at.
 
-Claude Code leaves it out of the status line payload, so it's read off the transcript, the same way Claude Code reads
-its own state. Flip it in `/effort` and it shows with your next prompt, which is when it takes effect anyway.
+Claude Code leaves it out of the status line payload, so it's read off the transcript. Flip it in `/effort` and it
+shows with your next prompt, which is when it takes effect anyway. Claude Code only writes that state down, never reads
+it back, so a resumed session starts with ultracode off even when its transcript still says on. The mark only trusts
+what the running claude wrote, unless that claude was launched into ultracode (`--settings '{"ultracode":true}'`).
 `SHOW_ULTRACODE=0` drops it, `ULTRACODE_ICON` and `ULTRACODE_COLOR` restyle it.
 
 ## Subagents

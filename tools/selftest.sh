@@ -827,8 +827,8 @@ case "$(edit_at "$WORK/elsewhere/plan.md")" in
   *) echo "  FAIL -- an edit outside every repo blanked the branch"; exit 1 ;;
 esac
 
-# Ultracode is only in the transcript, and the last marker is the state Claude Code itself goes by. The edit rides the
-# same scan, so it has to survive alongside.
+# Ultracode is only in the transcript. A marker with no time keeps last-marker-wins, and the edit rides the same scan,
+# so it has to survive alongside.
 ultra_at() {  # <attachment type>... -> the line rendered with an edit and then those markers in the transcript
   local a
   printf '{"name":"Edit","input":{"file_path":"%s"}}\n' "$WORK/repo/src/a.js" > "$WORK/ultra.jsonl"
@@ -843,6 +843,35 @@ esac
 case "$(ultra_at ultra_effort_enter ultra_effort_exit)" in
   *ULTRA*) echo "  FAIL -- ultracode still showing after its exit marker"; exit 1 ;;
   *) echo "  OK -- ultracode goes dark at its exit marker" ;;
+esac
+
+# A timed enter only counts if the claude drawing the line wrote it, since every restart drops ultracode and a
+# compaction can keep the exit from ever being written. The stand-in is a shell whose argv[0] is claude, just started,
+# with the line running beneath it the way Claude Code runs it.
+ultra_live() {  # <seconds before now the enter was written> [stand-in's extra args...] -> the line rendered under it
+  local ts
+  ts=$(perl -MPOSIX -e 'print strftime("%Y-%m-%dT%H:%M:%S.000Z", gmtime($ARGV[0] - $ARGV[1]))' \
+    "$CLAUDE_STATUSLINE_NOW" "$1"); shift
+  printf '{"name":"Edit","input":{"file_path":"%s"}}\n' "$WORK/repo/src/a.js" > "$WORK/ultra-live.jsonl"
+  printf '{"parentUuid":"p","isSidechain":false,"attachment":{"type":"ultra_effort_enter","reminderType":"sparse"},%s\n' \
+    "\"type\":\"attachment\",\"uuid\":\"u\",\"timestamp\":\"$ts\",\"sessionId\":\"s\"}" >> "$WORK/ultra-live.jsonl"
+  printf '%s' "${fit_payload/\"session_id\"/\"transcript_path\":\"$WORK/ultra-live.jsonl\",\"session_id\"}" \
+    > "$WORK/ultra-live.json"
+  (cd "$WORK/elsewhere" && export HOME="$host_home" ULTRACODE_ICON=ULTRA \
+    && exec -a claude bash -c 'bash "$0" < "$1"; :' "$ROOT/statusline.sh" "$WORK/ultra-live.json" "$@") | strip
+}
+case "$(ultra_live 0)" in
+  *main*ULTRA*) echo "  OK -- an enter this claude wrote shows" ;;
+  *) echo "  FAIL -- fresh enter under claude: $(ultra_live 0)"; exit 1 ;;
+esac
+case "$(ultra_live 3600)" in
+  *ULTRA*) echo "  FAIL -- an enter from before this claude started still shows"; exit 1 ;;
+  *main*) echo "  OK -- an enter from before this claude started stays dark" ;;
+  *) echo "  FAIL -- stale enter lost the branch: $(ultra_live 3600)"; exit 1 ;;
+esac
+case "$(ultra_live 3600 --settings '{"ultracode":true}')" in
+  *main*ULTRA*) echo "  OK -- unless this claude was launched into ultracode" ;;
+  *) echo "  FAIL -- stale enter under a claude launched into ultracode went dark"; exit 1 ;;
 esac
 
 # %p is the locale's word, empty in de_DE, which once turned every morning reset into pm.
