@@ -10,7 +10,8 @@ and the generators for the README's images. README.md documents every element fo
 ## Commands
 
 - `bash tools/selftest.sh` is the test suite. Sequential, stops at the first `FAIL`, fast enough that there's no
-  per-test runner. After reporting the real wiring it sandboxes `HOME`, so its renders never write to `~/.claude`.
+  per-test runner. After reporting the real wiring it sandboxes `HOME`, so its renders never write to `~/.claude`, and
+  puts fake `gh` and `bkt` first on PATH, so none reaches a forge. A hand render with real ones on PATH asks them.
 - Render by hand in a throwaway home, clock and width pinned:
   `HOME=$(mktemp -d) COLUMNS=160 CLAUDE_STATUSLINE_NOW=1790000000 bash statusline.sh < payload.json`.
   Payload shapes are `payload()` and `fit_payload` in `tools/selftest.sh`. Export any config key for one run
@@ -37,14 +38,19 @@ and the generators for the README's images. README.md documents every element fo
   Otherwise elements are built, `fit_bars` gives the bars whatever `COLUMNS` leaves after everything else, and the
   bottom of the file assembles them in order, plus a task line from `~/.claude/tasks/<session_id>/`.
 - **Git** comes from reading `.git` files (HEAD, commondir, refs, packed-refs, origin URL) in `find_git` and after it.
-  `git status` for the dirty count is the only subprocess, plus `symbolic-ref` on a reftable repo, whose HEAD is a stub.
+  `git status` for the dirty count is the only subprocess a render waits on, plus `symbolic-ref` on a reftable repo,
+  whose HEAD is a stub.
 - **Transcript** read once, by one perl slurp on stdin: the last edit's path (which repo the line names), ultracode's
   markers and the session's PR links. Each pattern is another pass at about 0.2ms a MB, so a new question joins that
   perl rather than reading again. Whether a line's links count is read off its first bytes, so Claude Code reordering
   its JSON keys would quietly empty the PR list, and the selftest's fixtures only copy today's order.
-- **Spend ledger** `~/.claude/statusline-spend.tsv` is the only state the script writes, and only with
-  `WEEKLY_BUDGET_USD` set. Append-only because sessions render concurrently, compacted through temp file and rename,
-  rows keyed by a hash of the account so no address lands on disk.
+- **PR states** are the one network question, so a render only reads `~/.claude/statusline-prs.tsv`. A shown PR whose
+  entry is stale gets a child, forked by that perl into its own session, that asks `gh` or `bkt` (list-form exec, 10s a
+  call) under an flock and rewrites the file through a temp file and rename. The lock file's mtime holds forks to one
+  per 30s. The fork measured free even on a 679MB transcript, and freeing the slurp first cost 280ms, so don't.
+- **Spend ledger** `~/.claude/statusline-spend.tsv`, written only with `WEEKLY_BUDGET_USD` set. Append-only because
+  sessions render concurrently, compacted through temp file and rename, rows keyed by a hash of the account so no
+  address lands on disk.
 
 ## Constraints that bite
 

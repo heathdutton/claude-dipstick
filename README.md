@@ -168,18 +168,22 @@ only, and only sessions that rendered... a gauge, not an invoice.
 
 ## Where you are
 
-![clean, then edits in flight, then a worktree and its PR, then a task folder and its PRs](images/git.gif)
+![clean, then edits in flight, then a worktree and its PR, then a task folder and its PRs, one merged](images/git.gif)
 
 Folder, then the branch (<img src="images/icons/branch.png" width="22" alt="">) or worktree (<img src="images/icons/worktree.png" width="22" alt="">) and its PRs, then clean (<img src="images/icons/clean.png" width="22" alt="">) or
 how many files are dirty (<img src="images/icons/dirty.png" width="22" alt="">). A cloud (<img src="images/icons/unpushed.png" width="22" alt="">) means the remote hasn't got your commit
 yet. Everything but the dirty count is an OSC 8 link.
 
 The PRs are the session's, a `#123` each (`!123` for a GitLab merge request). The branch's own leads in its review
-state's color, then the newest others you or Claude linked to in conversation, oldest first, so a Bitbucket PR opened
-through its CLI shows too. `PR_MAX` (4) caps them, `PR_COLOR` restyles them, `SHOW_PR=0` drops them.
+state's color, then the others you or Claude linked to in conversation, newest first, so a Bitbucket PR opened through
+its CLI shows too. `PR_MAX` (4) caps them, `PR_COLOR` restyles them, `SHOW_PR=0` drops them.
 
-Root, worktree-ness and branch come off the filesystem. `git status` for the dirty count is the only subprocess, about
-12ms of a 59ms render.
+A merged or closed one is struck through in grey. `gh` (GitHub) or `bkt` (Bitbucket Cloud) gets asked in the
+background, never while a render waits, and the answers are kept in `~/.claude/statusline-prs.tsv`. An open PR is asked
+again after `PR_STATE_TTL` seconds (300), a merged one never, and `PR_STATE_TTL=0` asks nothing.
+
+Root, worktree-ness and branch come off the filesystem. `git status` for the dirty count is the only subprocess a
+render waits on, about 12ms of a 59ms render.
 
 ## Config
 

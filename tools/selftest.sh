@@ -107,6 +107,24 @@ mkdir -p "$WORK/home/.claude"
 [ -f "$cj" ] && cp "$cj" "$WORK/home/"
 HOME="$WORK/home"; export HOME
 
+# Nor does any render here reach a forge: gh and bkt are fakes, first on PATH. Each logs its call to FAKE_PR_LOG, then
+# answers a PR's state out of FAKE_PR_STATES ("<number> <STATE>" lines) after FAKE_PR_SLEEP seconds, or fails when
+# that file doesn't name it. FAKE_PR_HANG becomes a sleep that never answers.
+mkdir -p "$WORK/bin"
+cat > "$WORK/bin/gh" <<'EOF'
+#!/bin/bash
+printf '%s\n' "${0##*/} $*" >> "${FAKE_PR_LOG:-/dev/null}"
+[ -n "${FAKE_PR_HANG:-}" ] && exec sleep "$FAKE_PR_HANG"
+[ -n "${FAKE_PR_SLEEP:-}" ] && sleep "$FAKE_PR_SLEEP"
+n=""
+for a in "$@"; do case "$a" in *[0-9]) n=${a##*/} ;; esac; done
+s=$(awk -v n="$n" '$1 == n { print $2 }' "${FAKE_PR_STATES:-/dev/null}" 2>/dev/null)
+[ -n "$s" ] || exit 1
+case "${0##*/}" in bkt) printf '"%s"\n' "$s" ;; *) printf '%s\n' "$s" ;; esac
+EOF
+chmod +x "$WORK/bin/gh"; ln -s gh "$WORK/bin/bkt"
+PATH="$WORK/bin:$PATH"; export PATH
+
 echo ""
 echo "== render =="
 echo -n "  "
@@ -672,13 +690,13 @@ pr_render() {  # <transcript> <pr field or ""> [VAR=value...] -> the raw line, r
   (cd "$WORK/repo" && env HOME="$pr_home" "$@" bash "$ROOT/statusline.sh" <<< "$p")
 }
 case "$(pr_render "$WORK/pr.jsonl" "" PR_MAX=20 | strip)" in
-  *"main  #4 #9 #6 #10 #11 !17 #2  "*)
-    echo "  OK -- prompts, queued prompts, reply text and pr-link count, oldest first, right of the branch" ;;
+  *"main  #2 !17 #11 #10 #6 #9 #4  "*)
+    echo "  OK -- prompts, queued prompts, reply text and pr-link count, newest first, right of the branch" ;;
   *) echo "  FAIL -- every PR said: $(pr_render "$WORK/pr.jsonl" "" PR_MAX=20 | strip)"; exit 1 ;;
 esac
 pr_raw="$(pr_render "$WORK/pr.jsonl" "")"
 case "$(printf '%s' "$pr_raw" | strip)" in
-  *"main  #10 #11 !17 #2  "*) echo "  OK -- the newest PR_MAX, no glyph, tool calls and injected text left out" ;;
+  *"main  #2 !17 #11 #10  "*) echo "  OK -- the newest PR_MAX, no glyph, tool calls and injected text left out" ;;
   *) echo "  FAIL -- default list: $(printf '%s' "$pr_raw" | strip)"; exit 1 ;;
 esac
 case "$pr_raw" in
@@ -690,7 +708,7 @@ esac
 own="{\"number\":11,\"url\":\"${bb/acme/ACME}/11\",\"review_state\":\"approved\"}"
 own_raw="$(pr_render "$WORK/pr.jsonl" "$own")"
 case "$(printf '%s' "$own_raw" | strip)" in
-  *"main  #11 #10 !17 #2  "*) echo "  OK -- the branch's own PR leads, once" ;;
+  *"main  #11 #2 !17 #10  "*) echo "  OK -- the branch's own PR leads, once" ;;
   *) echo "  FAIL -- with the branch's PR: $(printf '%s' "$own_raw" | strip)"; exit 1 ;;
 esac
 case "$own_raw" in
@@ -728,6 +746,147 @@ if [ "${bw:-auto}" = "auto" ]; then
     echo "  OK -- the bars give the PRs their room ($w cells at COLUMNS=110)"
   fi
 fi
+
+echo ""
+echo "== pull request states =="
+# Whether a PR merged is a network question, so a render reads the cache and forks a child to ask, never waiting on
+# it. The fakes answer 2 merged, 10 open, 11 declined, and fail on 6. The newest five get asked (one spare for the
+# branch's own), all but !17, a GitLab MR nothing asks about.
+st_log="$WORK/st-lookups"; : > "$st_log"
+printf '2 MERGED\n10 OPEN\n11 DECLINED\n' > "$WORK/st-states"
+st_render() {  # <home> <transcript> [VAR=value...] -> the raw line
+  local h=$1 t=$2 p; shift 2
+  p="$(cd "$WORK/repo" && payload "" "st")"
+  p="${p/\"session_id\"/\"transcript_path\":\"$t\",\"session_id\"}"
+  (cd "$WORK/repo" && env HOME="$h" FAKE_PR_LOG="$st_log" FAKE_PR_STATES="$WORK/st-states" "$@" \
+    bash "$ROOT/statusline.sh" <<< "$p")
+}
+asked() { wc -l < "$st_log" | tr -d ' '; }
+settle() {  # <cache> <copy from before> -> waits for the child's rewrite, 15s at most, then for it to exit
+  local i
+  for i in $(seq 1 150); do
+    if [ -f "$1" ] && ! cmp -s "$1" "$2"; then sleep 0.3; return 0; fi
+    sleep 0.1
+  done
+  return 1
+}
+age() {  # <cache> -> every entry checked long ago, and the last lookup too
+  perl -i -pe 's/\t\d+$/\t1/' "$1"; touch -t 202001010000 "$1.lock"
+}
+st_home="$WORK/sthome"; mkdir -p "$st_home/.claude"; st_cache="$st_home/.claude/statusline-prs.tsv"
+st_raw="$(st_render "$st_home" "$WORK/pr.jsonl" FAKE_PR_SLEEP=1)"
+if [ -f "$st_cache" ] || [ "$(asked)" -ge 4 ]; then
+  echo "  FAIL -- the render waited for its lookups ($(asked) asked)"; exit 1
+fi
+case "$(printf '%s' "$st_raw" | strip)" in
+  *"main  #2 !17 #11 #10  "*) echo "  OK -- the render returns while its lookups run, the list as it was" ;;
+  *) echo "  FAIL -- with lookups pending: $(printf '%s' "$st_raw" | strip)"; exit 1 ;;
+esac
+settle "$st_cache" /dev/null || { echo "  FAIL -- the lookups never wrote the cache"; exit 1; }
+case "$(tr '\n' ' ' < "$st_log")" in
+  "bkt pr view 2 --workspace=acme --repo=etl --json --jq .pull_request.state "*" 11 "*" 10 "*" 6 "*)
+    [ "$(asked)" -eq 4 ] && echo "  OK -- one bkt call each, newest first, never a shell" \
+      || { echo "  FAIL -- $(asked) lookups for 4 PRs"; exit 1; } ;;
+  *) echo "  FAIL -- lookups: $(cat "$st_log")"; exit 1 ;;
+esac
+case "$(awk -F'\t' '{ sub(/.*\//, "", $1); print $1 "=" $2 }' "$st_cache" | sort -n | tr '\n' ' ')" in
+  "2=merged 6=? 10=open 11=closed ") echo "  OK -- declined is closed, a failed lookup is kept as unknown" ;;
+  *) echo "  FAIL -- cached states: $(cat "$st_cache")"; exit 1 ;;
+esac
+st_raw="$(st_render "$st_home" "$WORK/pr.jsonl")"
+case "$st_raw" in
+  *$'\e[38;5;240m\e[9m\e]8;;'"$bb"$'/2\a'*$'\e[38;5;240m\e[9m\e]8;;'"$bb"$'/11\a'*)
+    echo "  OK -- merged and closed strike through in grey" ;;
+  *) echo "  FAIL -- #2 and #11 aren't struck: $(printf '%s' "$st_raw" | cat -v)"; exit 1 ;;
+esac
+case "$st_raw" in
+  *$'\e[38;2;159;168;218m\e]8;;'"$bb"$'/10\a'*) echo "  OK -- an open one keeps PR_COLOR" ;;
+  *) echo "  FAIL -- #10 lost its color"; exit 1 ;;
+esac
+case "$(st_render "$st_home" "$WORK/pr.jsonl" COLOR_MODE=monochrome)" in
+  *$'\e[9m\e]8;;'"$bb"$'/2\a'*) echo "  OK -- monochrome still strikes" ;;
+  *) echo "  FAIL -- monochrome lost the strike"; exit 1 ;;
+esac
+sleep 0.5
+[ "$(asked)" -eq 4 ] && echo "  OK -- inside PR_STATE_TTL nothing is asked again" \
+  || { echo "  FAIL -- $(asked) lookups after renders inside the TTL"; exit 1; }
+perl -i -pe 's/\t\d+$/\t1/' "$st_cache"
+st_render "$st_home" "$WORK/pr.jsonl" > /dev/null; sleep 0.5
+[ "$(asked)" -eq 4 ] && echo "  OK -- one fork per 30s, whatever is stale" \
+  || { echo "  FAIL -- a second lookup inside 30s"; exit 1; }
+age "$st_cache"; cp "$st_cache" "$WORK/st-before"
+st_render "$st_home" "$WORK/pr.jsonl" > /dev/null
+settle "$st_cache" "$WORK/st-before" || { echo "  FAIL -- an expired entry was never asked again"; exit 1; }
+case "$(tail -n +5 "$st_log" | cut -d' ' -f4 | tr '\n' ' ')" in
+  "11 10 6 ") echo "  OK -- past the TTL all but the merged one are asked again" ;;
+  *) echo "  FAIL -- re-asked: $(tail -n +5 "$st_log")"; exit 1 ;;
+esac
+mg_home="$WORK/mghome"; mkdir -p "$mg_home/.claude"
+for n in 2 11 10 6; do printf '%s/%s\tmerged\t1\n' "$bb" "$n"; done > "$mg_home/.claude/statusline-prs.tsv"
+st_render "$mg_home" "$WORK/pr.jsonl" > /dev/null; sleep 0.3
+[ -e "$mg_home/.claude/statusline-prs.tsv.lock" ] && { echo "  FAIL -- merged PRs forked a lookup"; exit 1; }
+echo "  OK -- merged is final, however long ago it was checked"
+age "$st_cache"; n=$(asked)
+case "$(st_render "$st_home" "$WORK/pr.jsonl" PR_STATE_TTL=0)" in
+  *$'\e[9m\e]8;;'"$bb"$'/2\a'*) sleep 0.5
+    [ "$(asked)" -eq "$n" ] && echo "  OK -- PR_STATE_TTL=0 asks nothing and shows what's kept" \
+      || { echo "  FAIL -- PR_STATE_TTL=0 still asked"; exit 1; } ;;
+  *) echo "  FAIL -- PR_STATE_TTL=0 dropped what's kept"; exit 1 ;;
+esac
+
+# Several windows render at once and each may fork. The lock lets one ask, and the rest leave without a lookup.
+cc_home="$WORK/cchome"; mkdir -p "$cc_home/.claude"; : > "$st_log"
+for i in 1 2 3 4 5 6; do st_render "$cc_home" "$WORK/pr.jsonl" FAKE_PR_SLEEP=1 > /dev/null & done; wait
+settle "$cc_home/.claude/statusline-prs.tsv" /dev/null || { echo "  FAIL -- six renders wrote nothing"; exit 1; }
+sleep 0.5
+if [ "$(asked)" -ne 4 ]; then
+  echo "  FAIL -- six renders at once asked $(asked) times for 4 PRs"; exit 1
+elif awk -F'\t' 'NF != 3 { bad = 1 } END { exit !bad }' "$cc_home/.claude/statusline-prs.tsv" \
+     || [ -e "$cc_home/.claude/statusline-prs.tsv.tmp" ]; then
+  echo "  FAIL -- six renders at once left a damaged cache"; exit 1
+else
+  echo "  OK -- six renders at once ask each PR once, the cache whole"
+fi
+
+# A lookup that hangs is killed at its timeout, and the answer kept is unknown. The hang's length is this run's own, so
+# the check can't see another run's sleep.
+user '"see https://github.com/acme/app/pull/7"' > "$WORK/pr-one.jsonl"
+hang_home="$WORK/hanghome"; mkdir -p "$hang_home/.claude"; hang="30.$$"
+st_render "$hang_home" "$WORK/pr-one.jsonl" FAKE_PR_HANG="$hang" CLAUDE_STATUSLINE_PR_TIMEOUT=1 > /dev/null
+settle "$hang_home/.claude/statusline-prs.tsv" /dev/null \
+  || { echo "  FAIL -- a hung lookup was never given up on"; exit 1; }
+if pgrep -f "^sleep $hang\$" > /dev/null; then
+  echo "  FAIL -- a hung lookup outlived its timeout"; exit 1
+else
+  case "$(cat "$hang_home/.claude/statusline-prs.tsv")" in
+    "https://github.com/acme/app/pull/7"$'\t?\t'*) echo "  OK -- a hung gh is killed at the timeout, kept as unknown" ;;
+    *) echo "  FAIL -- after a hang: $(cat "$hang_home/.claude/statusline-prs.tsv")"; exit 1 ;;
+  esac
+fi
+
+# Nowhere to write is no lookup at all, and a cache that's junk, or too big to be ours, reads as empty.
+ro_home="$WORK/rohome"; mkdir -p "$ro_home/.claude"; chmod 555 "$ro_home/.claude"; n=$(asked)
+ro_out="$(st_render "$ro_home" "$WORK/pr.jsonl" 2> "$WORK/ro-err")"; sleep 0.5; chmod 755 "$ro_home/.claude"
+[ -s "$WORK/ro-err" ] && { echo "  FAIL -- an unwritable ~/.claude printed: $(cat "$WORK/ro-err")"; exit 1; }
+case "$(printf '%s' "$ro_out" | strip)" in
+  *"main  #2 !17 #11 #10  "*)
+    [ "$(asked)" -eq "$n" ] && echo "  OK -- an unwritable ~/.claude asks nothing and says nothing" \
+      || { echo "  FAIL -- an unwritable ~/.claude still asked"; exit 1; } ;;
+  *) echo "  FAIL -- an unwritable ~/.claude: $(printf '%s' "$ro_out" | strip)"; exit 1 ;;
+esac
+junk_home="$WORK/junkhome"; mkdir -p "$junk_home/.claude"
+printf 'junk\n\001\002\t\n%s/11\tmerged\tsoon\n%s/2\tmerged\t1\n' "$bb" "$bb" > "$junk_home/.claude/statusline-prs.tsv"
+case "$(st_render "$junk_home" "$WORK/pr.jsonl" PR_STATE_TTL=0 2>&1)" in
+  *$'\e[9m\e]8;;'"$bb"$'/11\a'*) echo "  FAIL -- an entry with no time still counted"; exit 1 ;;
+  *$'\e[9m\e]8;;'"$bb"$'/2\a'*) echo "  OK -- junk lines in the cache are skipped, good ones kept" ;;
+  *) echo "  FAIL -- junk in the cache lost the good entry"; exit 1 ;;
+esac
+perl -e 'print "x" x 300000, "\n"' >> "$junk_home/.claude/statusline-prs.tsv"
+case "$(st_render "$junk_home" "$WORK/pr.jsonl" PR_STATE_TTL=0)" in
+  *$'\e[9m'*) echo "  FAIL -- a cache past 256KB was read"; exit 1 ;;
+  *main*) echo "  OK -- a cache past 256KB isn't read" ;;
+  *) echo "  FAIL -- an oversized cache lost the line"; exit 1 ;;
+esac
 
 echo ""
 echo "== cache =="

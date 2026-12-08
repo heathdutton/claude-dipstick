@@ -149,7 +149,9 @@ frame() {
   # Ultracode only reaches the script through the transcript, so a frame that wants it points at one.
   [ -n "${frame_transcript:-}" ] \
     && payload=${payload/\"session_id\"/\"transcript_path\":\"$frame_transcript\",\"session_id\"}
-  out=$(cd "$dir" && printf '%s' "$payload" | HOME="$WORK/home" COLUMNS="$fcols" CLAUDE_STATUSLINE_NOW="$now" bash "$SL")
+  # PR_STATE_TTL=0, since a preview asks no forge about its made-up PRs. What a frame shows of one is planted.
+  out=$(cd "$dir" && printf '%s' "$payload" \
+    | HOME="$WORK/home" COLUMNS="$fcols" CLAUDE_STATUSLINE_NOW="$now" PR_STATE_TTL=0 bash "$SL")
   frame_line_out=$out
   [ "${frame_render_only:-0}" = 1 ] && return 0
   FRAMES+=("$out"); HOLDS+=("$fhold"); CAPTIONS+=("$caption")
@@ -301,7 +303,7 @@ s_cost() {
   account Heath claude_max default_claude_max_20x
 }
 s_git() {
-  caption="Clean, edits in flight, a worktree and its PR, then a task folder whose checkout is elsewhere, and its PRs."
+  caption="Clean, edits in flight, a worktree and its PR, then a task folder checked out elsewhere, one PR merged."
   frame claude-opus-5 high 25 14 3000 6 $((2 * 86400)) 0 "$APP" "" "$hold"
   printf 'x\n' > "$APP/one.txt"; printf 'y\n' > "$APP/two.txt"; printf 'z\n' > "$APP/three.txt"
   frame claude-opus-5 high 25 14 3000 6 $((2 * 86400)) 0 "$APP" "" "$hold"
@@ -327,9 +329,12 @@ s_git() {
     mkdir -p "$task/repos" && ln -sfn "$api" "$task/repos/api"
   fi
   pr_said https://bitbucket.org/acme/api/pull-requests/56 https://bitbucket.org/acme/api/pull-requests/57
+  mkdir -p "$WORK/home/.claude"
+  printf 'https://bitbucket.org/acme/api/pull-requests/56\tmerged\t1\n' > "$WORK/home/.claude/statusline-prs.tsv"
   frame_transcript="$WORK/prs.jsonl"
   frame claude-opus-5 high 25 14 3000 6 $((2 * 86400)) 0 "$task" "" "$hold"
   frame_transcript=""
+  rm -f "$WORK/home/.claude/statusline-prs.tsv"
 }
 s_width() {
   caption="The bars fit the terminal: the same session at 90, 110, 130 columns, then the full width."

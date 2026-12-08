@@ -132,13 +132,17 @@ unpushed_icon="${UNPUSHED_ICON-󰅧}"
 git_remote="${GIT_REMOTE-origin}"
 # The session's pull requests, right of the branch or worktree, each a linked #123 (!123 for a GitLab merge request).
 # No glyph, the # says it. Claude Code's pr field gives the branch's own, first, in its review state's color: green
-# approved, red changes requested, amber pending, grey draft. The transcript gives the rest, oldest first: every PR
+# approved, red changes requested, amber pending, grey draft. The transcript gives the rest, newest first: every PR
 # you or Claude linked to in conversation or Claude Code saw opened, so a Bitbucket PR opened through its CLI shows as
-# well. Those carry no state, so they take PR_COLOR, indigo 200, a link's blue-violet that no git mark or review state
-# uses. PR_MAX keeps the newest that many.
+# well. Those take PR_COLOR, indigo 200, a link's blue-violet that no git mark or review state uses, struck through in
+# grey once merged or closed. PR_MAX keeps the newest that many.
 show_pr="${SHOW_PR-1}"
 pr_color="${PR_COLOR-#9FA8DA}"
 pr_max="${PR_MAX-4}"
+# Whether a PR merged comes from gh (GitHub) or bkt (Bitbucket Cloud), asked in the background so a render never waits
+# on the network, and kept in ~/.claude/statusline-prs.tsv. An open PR is asked again after this many seconds, a merged
+# one never. 0 asks nothing and shows what's kept.
+pr_state_ttl="${PR_STATE_TTL-300}"
 # A second line while the task list has work left: a meter of done over total in the bars' width, then the task in
 # progress. Claude Code keeps the list under ~/.claude/tasks/<session_id>/. Subagents aren't repeated here, the agent
 # panel below the prompt lists those (see SUBAGENT_BAR_WIDTH). md-format_list_checks U+F0756, indigo 300.
@@ -315,6 +319,7 @@ uint_or bar_width_max 64
 uint_or bar_fit_margin 5
 uint_or subagent_bar_width 10
 uint_or pr_max 4
+uint_or pr_state_ttl 300
 uint_or cache_warn_at 25 100
 uint_or effort_chevron_fade 45 100
 uint_or effort_chevron_dim 35 100
@@ -1342,9 +1347,15 @@ if [ -n "$payload_transcript" ] && { [ "$show_active_repo" = "1" ] || [ "$show_u
   # ~400ms at 5% CPU, and a redirect bash opens costs nothing extra.
   if command -v perl >/dev/null 2>&1; then
     # Prints kind, age in seconds (blank on a marker with no timestamp), the edit's path and the newest PR_MAX + 1 PR
-    # links, tab-separated, the links space-separated and oldest first, one spare in case the branch's own is among
-    # them. The age is taken off CLAUDE_STATUSLINE_NOW like every other clock here, and Time::Local only loads when a
-    # marker has a time.
+    # links, tab-separated, the links space-separated and newest first, one spare in case the branch's own is among
+    # them. Each link leads with its state and a colon: m merged, c closed, o open or not known. The age is taken off
+    # CLAUDE_STATUSLINE_NOW like every other clock here, and Time::Local only loads when a marker has a time.
+    #
+    # A PR's state is a network question, so a render only reads the cache. A shown PR with no entry, or one older than
+    # PR_STATE_TTL and not merged, gets a child forked into its own session, outliving the render and anything that
+    # kills its process group. It asks gh or bkt, at most 10s a call, never through a shell, and rewrites the cache
+    # through a temp file and rename. The lock file holds it to one at a time and its mtime to one fork per 30s, so a
+    # lookup hung on the network holds the next back too. A failed answer is kept as unknown and waits out the TTL.
     transcript_last=$(LC_ALL=C perl -e 'local $/; my $t = <STDIN>; my ($u, $e, @ts) = ("", "");
       ($u, @ts) = ($1, $2, $3, $4, $5, $6, $7) while $t =~ /"attachment":\{"type":"ultra_effort_(e[nx])[^}]*\}
                            (?:[^\n]*?"timestamp":"(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d))?/gx;
@@ -1367,15 +1378,57 @@ if [ -n "$payload_transcript" ] && { [ "$show_active_repo" = "1" ] || [ "$show_u
         if ($ok == 2) { my $b = rindex($t, q({"type":"), $s); next if $b < $ls || substr($t, $b + 9, 5) ne q(text") }
         $pr{lc $url} = [$s, $url];
       }
-      my @pr = map { $_->[1] } sort { $a->[0] <=> $b->[0] } values %pr;
-      splice @pr, 0, @pr - $want - 1 if @pr > $want + 1;
+      my @pr = map { $_->[1] } sort { $b->[0] <=> $a->[0] } values %pr;
+      $#pr = $want if @pr > $want + 1;
+      my ($c, $ttl, %st, @ask) = @ARGV[1, 2];
+      my $rows = sub { my ($h, $f) = @_; return if (-s $c // 0) > 262144; open $f, "<", $c or return; local $/ = "\n";
+        while (<$f>) { chomp; my @r = split /\t/; $h->{lc $r[0]} = [@r] if @r == 3 && $r[2] =~ /\A\d+\z/ } };
+      $rows->(\%st) if @pr && $c;
+      for (@pr) {
+        my $r = $st{lc $_} || [$_, "", 0];
+        push @ask, $_ if $ttl && $r->[1] ne "merged" && time - $r->[2] >= $ttl
+          && m{\Ahttps://(?:github\.com/[\w.-]+/[\w.-]+/pull|bitbucket\.org/[\w.-]+/[\w.-]+/pull-requests)/\d+\z}i;
+        $_ = ($r->[1] eq "merged" ? "m" : $r->[1] eq "closed" ? "c" : "o") . ":$_";
+      }
+      my $dir = $c =~ s{/[^/]*\z}{}r;
+      if (@ask && -d $dir && -w _ && time - ((stat "$c.lock")[9] // 0) >= 30 && defined(my $pid = fork)) {
+        if (!$pid) {
+          open STDIN, "<", "/dev/null"; open STDOUT, ">", "/dev/null"; undef $t;
+          require POSIX; POSIX::setsid();
+          eval {
+            open my $lk, ">>", "$c.lock" or die; utime undef, undef, "$c.lock"; flock $lk, 6 or die;
+            my %row; $rows->(\%row);
+            my $wait = $ENV{CLAUDE_STATUSLINE_PR_TIMEOUT} // ""; $wait = 10 unless $wait =~ /\A[1-9]\d*\z/;
+            @ENV{qw(GH_PROMPT_DISABLED GH_NO_UPDATE_NOTIFIER NO_COLOR)} = (1) x 3;
+            for my $pu (@ask) {
+              my $r = $row{lc $pu};
+              next if $r && ($r->[1] eq "merged" || time - $r->[2] < $ttl);
+              my @cmd = $pu =~ m{\Ahttps://github\.com/}i ? (qw(gh pr view), $pu, qw(--json state -q .state))
+                : $pu =~ m{\Ahttps://bitbucket\.org/([\w.-]+)/([\w.-]+)/pull-requests/(\d+)\z}i
+                ? (qw(bkt pr view), $3, "--workspace=$1", "--repo=$2", qw(--json --jq .pull_request.state)) : next;
+              my $kid = open(my $p, "-|") // next; my $out = "";
+              if (!$kid) { exec { $cmd[0] } @cmd; POSIX::_exit(127) }
+              eval { local $SIG{ALRM} = sub { die "\n" }; alarm $wait; local $/; $out = <$p> // ""; alarm 0 };
+              alarm 0; kill 9, $kid if $@;
+              $out = "" unless close $p;
+              my $s = $out =~ /\A"?(OPEN|MERGED|CLOSED|DECLINED|SUPERSEDED)"?\s*\z/ ? lc $1 : "?";
+              $row{lc $pu} = [$pu, $s =~ /\A(?:declined|superseded)\z/ ? "closed" : $s, time];
+            }
+            my @keep = sort { $b->[2] <=> $a->[2] } values %row; $#keep = 199 if @keep > 200;
+            open my $w, ">", "$c.tmp" or die; print $w join("\t", @$_), "\n" for @keep;
+            close $w and rename "$c.tmp", $c;
+          };
+          POSIX::_exit(0);
+        }
+      }
       my $age = "";
       if (defined $ts[0]) {
         require Time::Local;
         my $now = ($ENV{CLAUDE_STATUSLINE_NOW} // "") =~ /^\d+$/ ? $ENV{CLAUDE_STATUSLINE_NOW} : time;
         $age = $now - Time::Local::timegm($ts[5], $ts[4], $ts[3], $ts[2], $ts[1] - 1, $ts[0]);
       }
-      print "$u\t$age\t$e\t@pr"' "$pr_want" 2>/dev/null < "$payload_transcript")
+      print "$u\t$age\t$e\t@pr"' "$pr_want" "$HOME/.claude/statusline-prs.tsv" "$pr_state_ttl" \
+      2>/dev/null < "$payload_transcript")
   else
     transcript_last=$'\t\t'$(grep -o \
       '"name":"\(Edit\|Write\|MultiEdit\|NotebookEdit\)","input":{[^}]*"\(file\|notebook\)_path":"[^"]*"' \
@@ -1643,7 +1696,7 @@ if [ "$show_branch" = "1" ] && [ -n "$git_toplevel" ]; then
 fi
 
 # 3. The session's pull requests, right of the branch or worktree: the branch's own from Claude Code's pr field, first
-# and in its review state's color, then the newest others the transcript names, oldest first, in PR_COLOR. The footer
+# and in its review state's color, then the others the transcript names, newest first, in PR_COLOR. The footer
 # has its own badge on the right... this sits with the git cluster, where the eye is.
 pr_text=""
 if [ "$show_pr" = "1" ] && [ "$pr_max" -gt 0 ]; then
@@ -1684,16 +1737,19 @@ if [ "$show_pr" = "1" ] && [ "$pr_max" -gt 0 ]; then
         ;;
     esac
   fi
-  # Newest first, so the cap keeps the newest, built right to left so the line reads oldest first. The branch's own
-  # isn't said twice, whatever case its link was written in.
+  # Newest first, so the cap drops the oldest, and a merged or closed one is struck through in grey (struck alone in
+  # monochrome). The branch's own isn't said twice, whatever case its link was written in.
+  pr_done="${GRAY}"$'\033[9m'
   pr_rest=$transcript_prs
   shopt -s nocasematch
   while [ -n "$pr_rest" ] && [ "$pr_n" -lt "$pr_max" ]; do
-    pr_u=${pr_rest##* }
-    case "$pr_rest" in *' '*) pr_rest=${pr_rest% *} ;; *) pr_rest="" ;; esac
+    pr_u=${pr_rest%% *}
+    case "$pr_rest" in *' '*) pr_rest=${pr_rest#* } ;; *) pr_rest="" ;; esac
+    pr_s=${pr_u%%:*}; pr_u=${pr_u#*:}
     case "$pr_u" in "$pr_url") continue ;; */-/merge_requests/*) pr_sigil='!' ;; *) pr_sigil='#' ;; esac
     link "$pr_u" "$pr_sigil${pr_u##*/}"
-    pr_text="${pr_ansi}${linked}${RESET}${pr_text:+ }${pr_text}"
+    case "$pr_s" in m|c) pr_c=$pr_done ;; *) pr_c=$pr_ansi ;; esac
+    pr_text="${pr_text}${pr_text:+ }${pr_c}${linked}${RESET}"
     pr_n=$((pr_n + 1))
   done
   shopt -u nocasematch
