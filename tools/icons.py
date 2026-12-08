@@ -54,7 +54,6 @@ FROM_CONFIG = [
     ("branch", "BRANCH_ICON", GREEN),
     ("dirty", "GIT_DIRTY_ICON", AMBER),
     ("unpushed", "UNPUSHED_ICON", AMBER),
-    ("pr", "PR_ICON", AMBER),
     ("tasks", "TASK_ICON", BLUE),
     ("cache", "CACHE_ICON", RED),
 ]

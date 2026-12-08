@@ -301,13 +301,21 @@ s_cost() {
   account Heath claude_max default_claude_max_20x
 }
 s_git() {
-  caption="Clean, then edits in flight, then a worktree, then a task folder whose checkout is somewhere else."
+  caption="Clean, edits in flight, a worktree and its PR, then a task folder whose checkout is elsewhere, and its PRs."
   frame claude-opus-5 high 25 14 3000 6 $((2 * 86400)) 0 "$APP" "" "$hold"
   printf 'x\n' > "$APP/one.txt"; printf 'y\n' > "$APP/two.txt"; printf 'z\n' > "$APP/three.txt"
   frame claude-opus-5 high 25 14 3000 6 $((2 * 86400)) 0 "$APP" "" "$hold"
   rm -f "$APP/one.txt" "$APP/two.txt" "$APP/three.txt"
   git -C "$APP" worktree add -q "$WORK/preview-app-PROJ-123" -b PROJ-123 2>/dev/null
+  # PRs come off the transcript, from links said in conversation, so each frame that has some says them in a reply.
+  pr_said() {  # <link>... -> a transcript where Claude's reply names them
+    printf '{"parentUuid":"p","isSidechain":false,"message":{"model":"m","id":"msg","type":"message","role":"assistant",%s\n' \
+      "\"content\":[{\"type\":\"text\",\"text\":\"Opened $*\"}]},\"type\":\"assistant\",\"uuid\":\"x\"}" > "$WORK/prs.jsonl"
+  }
+  pr_said https://github.com/acme/app/pull/482
+  frame_transcript="$WORK/prs.jsonl"
   frame claude-opus-5 high 25 14 3000 6 $((2 * 86400)) 0 "$WORK/preview-app-PROJ-123" "" "$hold"
+  frame_transcript=""
 
   # The case the repo label exists for. A task folder is not itself a checkout, it symlinks out to the repos it works
   # on, so the branch has to name which repo it belongs to or "stage" is a guess.
@@ -318,7 +326,10 @@ s_git() {
     printf 'pending\n' > "$api/schema.sql"
     mkdir -p "$task/repos" && ln -sfn "$api" "$task/repos/api"
   fi
+  pr_said https://bitbucket.org/acme/api/pull-requests/56 https://bitbucket.org/acme/api/pull-requests/57
+  frame_transcript="$WORK/prs.jsonl"
   frame claude-opus-5 high 25 14 3000 6 $((2 * 86400)) 0 "$task" "" "$hold"
+  frame_transcript=""
 }
 s_width() {
   caption="The bars fit the terminal: the same session at 90, 110, 130 columns, then the full width."

@@ -635,6 +635,101 @@ lw=$(( $(printf '%s' "$raw" | strip | LC_ALL=en_US.UTF-8 wc -m) ))
 [ "$lw" -gt 40 ] && echo "  OK -- linked line still measures as text ($lw cells)"
 
 echo ""
+echo "== pull requests =="
+# A PR counts where it was said, so the transcript holds one link from every kind of line that must count and every
+# kind that must not, in Claude Code's own key order, since the scan reads a line's kind off its first bytes. Rendered
+# under a home with no config, so the defaults are what's checked.
+pr_home="$WORK/prhome"; mkdir -p "$pr_home/.claude"
+bb=https://bitbucket.org/acme/etl/pull-requests
+asst() {  # <content blocks> -> a reply line holding them
+  printf '{"parentUuid":"p","isSidechain":false,"message":{"model":"m","id":"msg","type":"message","role":"assistant",%s\n' \
+    "\"content\":[$1]},\"type\":\"assistant\",\"uuid\":\"x\"}"
+}
+user() {  # <content, already JSON> [extra keys] -> a user line holding it
+  printf '{"parentUuid":"p","isSidechain":false,"type":"user","message":{"role":"user","content":%s}%s,"uuid":"u"}\n' "$1" "${2-}"
+}
+{
+  printf '{"parentUuid":null,"isSidechain":false,"attachment":{"type":"nested_memory","content":"%s/1"},"type":"attachment"}\n' "$bb"
+  user "\"look at $bb/2 please\""
+  asst "{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"Bash\",\"input\":{\"command\":\"bkt pr view $bb/12\"}}"
+  user "[{\"tool_use_id\":\"t1\",\"type\":\"tool_result\",\"content\":\"$bb/3 by someone else\"}]"
+  asst "{\"type\":\"text\",\"text\":\"Opened $bb/4, upstream is https://github.com/other/thing/pull/9\"}"
+  user "\"skill body naming $bb/5\"" ',"isMeta":true'
+  printf '{"parentUuid":"p","isSidechain":false,"attachment":{"type":"queued_command","prompt":"also %s/6/diff"},"type":"attachment"}\n' \
+    "${bb/acme/ACME}"
+  printf '{"type":"api-request-blob","sessionId":"s","hash":"h","message":{"role":"user","content":"%s/7"}}\n' "$bb"
+  printf '{"type":"pr-link","sessionId":"s","prNumber":10,"prUrl":"%s/10","prRepository":"acme/etl"}\n' "$bb"
+  asst "{\"type\":\"thinking\",\"thinking\":\"\",\"signature\":\"s\"},{\"type\":\"text\",\"text\":\"Pushed $bb/11\"},{\"type\":\"tool_use\",\"id\":\"t2\",\"name\":\"Bash\",\"input\":{\"command\":\"open $bb/13\"}}"
+  user "\"<task-notification>\\n<result>opened $bb/14</result>\""
+  user "\"<bash-stdout>$bb/15</bash-stdout>\""
+  asst "{\"type\":\"text\",\"text\":\"API https://api.github.com/repos/acme/etl/pulls/16, MR https://gitlab.com/acme/etl/-/merge_requests/17, again $bb/2#comment-1\"}"
+} > "$WORK/pr.jsonl"
+pr_render() {  # <transcript> <pr field or ""> [VAR=value...] -> the raw line, rendered in the throwaway repo
+  local t=$1 pr=$2 p; shift 2
+  p="$(cd "$WORK/repo" && payload "" "pr")"
+  p="${p/\"session_id\"/\"transcript_path\":\"$t\",\"session_id\"}"
+  [ -n "$pr" ] && p="${p/\"session_id\"/\"pr\":$pr,\"session_id\"}"
+  (cd "$WORK/repo" && env HOME="$pr_home" "$@" bash "$ROOT/statusline.sh" <<< "$p")
+}
+case "$(pr_render "$WORK/pr.jsonl" "" PR_MAX=20 | strip)" in
+  *"main  #4 #9 #6 #10 #11 !17 #2  "*)
+    echo "  OK -- prompts, queued prompts, reply text and pr-link count, oldest first, right of the branch" ;;
+  *) echo "  FAIL -- every PR said: $(pr_render "$WORK/pr.jsonl" "" PR_MAX=20 | strip)"; exit 1 ;;
+esac
+pr_raw="$(pr_render "$WORK/pr.jsonl" "")"
+case "$(printf '%s' "$pr_raw" | strip)" in
+  *"main  #10 #11 !17 #2  "*) echo "  OK -- the newest PR_MAX, no glyph, tool calls and injected text left out" ;;
+  *) echo "  FAIL -- default list: $(printf '%s' "$pr_raw" | strip)"; exit 1 ;;
+esac
+case "$pr_raw" in
+  *$'\e[38;2;159;168;218m\e]8;;'"$bb"$'/2\a'*) echo "  OK -- each links to its page, in PR_COLOR" ;;
+  *) echo "  FAIL -- no indigo link to $bb/2"; exit 1 ;;
+esac
+# The branch's own leads in its review state's color, and a link to it in the transcript isn't said twice, whatever
+# case it was written in.
+own="{\"number\":11,\"url\":\"${bb/acme/ACME}/11\",\"review_state\":\"approved\"}"
+own_raw="$(pr_render "$WORK/pr.jsonl" "$own")"
+case "$(printf '%s' "$own_raw" | strip)" in
+  *"main  #11 #10 !17 #2  "*) echo "  OK -- the branch's own PR leads, once" ;;
+  *) echo "  FAIL -- with the branch's PR: $(printf '%s' "$own_raw" | strip)"; exit 1 ;;
+esac
+case "$own_raw" in
+  *$'\e[38;2;102;187;106m\e]8;;'"${bb/acme/ACME}"$'/11\a'*) echo "  OK -- approved draws green" ;;
+  *) echo "  FAIL -- the approved PR isn't green"; exit 1 ;;
+esac
+case "$(pr_render "$WORK/pr.jsonl" "" LINKS=0)" in
+  *$'\e]8;;'*) echo "  FAIL -- LINKS=0 still linked a PR"; exit 1 ;;
+  *"#10"*) echo "  OK -- LINKS=0 keeps the numbers, unlinked" ;;
+  *) echo "  FAIL -- LINKS=0 dropped the PRs"; exit 1 ;;
+esac
+for off in SHOW_PR=0 PR_MAX=0; do
+  case "$(pr_render "$WORK/pr.jsonl" "$own" "$off" | strip)" in
+    *"#1"*) echo "  FAIL -- $off still shows PRs"; exit 1 ;;
+    *main*) echo "  OK -- $off hides them" ;;
+    *) echo "  FAIL -- $off lost the branch"; exit 1 ;;
+  esac
+done
+# JSON escapes control characters, so raw ones mean a damaged file. Inside a link a BEL ends the OSC 8 early, and an
+# ESC with the letter after it is a command to the terminal (ESC c resets it). Brackets never match, so CSI and OSC
+# can't get in at all.
+printf '{"parentUuid":"p","isSidechain":false,"type":"user","message":{"role":"user","content":"%s %s"},"uuid":"u"}\n' \
+  $'https://github.com/acme/etl\a/pull/5150' $'https://github.com/acme/etl\e7/pull/5151' > "$WORK/pr-hostile.jsonl"
+case "$(pr_render "$WORK/pr-hostile.jsonl" "")" in
+  *515[01]*) echo "  FAIL -- a PR link carrying a raw control character reached the terminal"; exit 1 ;;
+  *main*) echo "  OK -- a link with a control character in it is no link" ;;
+  *) echo "  FAIL -- a raw control character in the transcript lost the branch"; exit 1 ;;
+esac
+if [ "${bw:-auto}" = "auto" ]; then
+  w=$(( $(cd "$WORK/fitrepo" && COLUMNS=110 bash "$ROOT/statusline.sh" \
+    <<< "${fit_payload/\"session_id\"/\"transcript_path\":\"$WORK/pr.jsonl\",\"session_id\"}" | cells) - 1 ))
+  if [ "$w" -gt $((110 - margin)) ]; then
+    echo "  FAIL -- $w cells with PRs at COLUMNS=110 runs into the footer's margin"; exit 1
+  else
+    echo "  OK -- the bars give the PRs their room ($w cells at COLUMNS=110)"
+  fi
+fi
+
+echo ""
 echo "== cache =="
 cache_icon="$(cfg CACHE_ICON)"
 [ -n "$cache_icon" ] || cache_icon="󰈸"

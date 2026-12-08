@@ -38,6 +38,10 @@ and the generators for the README's images. README.md documents every element fo
   bottom of the file assembles them in order, plus a task line from `~/.claude/tasks/<session_id>/`.
 - **Git** comes from reading `.git` files (HEAD, commondir, refs, packed-refs, origin URL) in `find_git` and after it.
   `git status` for the dirty count is the only subprocess, plus `symbolic-ref` on a reftable repo, whose HEAD is a stub.
+- **Transcript** read once, by one perl slurp on stdin: the last edit's path (which repo the line names), ultracode's
+  markers and the session's PR links. Each pattern is another pass at about 0.2ms a MB, so a new question joins that
+  perl rather than reading again. Whether a line's links count is read off its first bytes, so Claude Code reordering
+  its JSON keys would quietly empty the PR list, and the selftest's fixtures only copy today's order.
 - **Spend ledger** `~/.claude/statusline-spend.tsv` is the only state the script writes, and only with
   `WEEKLY_BUDGET_USD` set. Append-only because sessions render concurrently, compacted through temp file and rename,
   rows keyed by a hash of the account so no address lands on disk.

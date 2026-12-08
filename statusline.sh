@@ -130,10 +130,15 @@ branch_link_template="${BRANCH_LINK_TEMPLATE-}"
 show_unpushed="${SHOW_UNPUSHED-1}"
 unpushed_icon="${UNPUSHED_ICON-󰅧}"
 git_remote="${GIT_REMOTE-origin}"
-# The branch's open PR from pr.number / pr.url / pr.review_state: green approved, red changes requested, grey draft,
-# amber otherwise, linked. md-source_pull, U+F04C2.
+# The session's pull requests, right of the branch or worktree, each a linked #123 (!123 for a GitLab merge request).
+# No glyph, the # says it. Claude Code's pr field gives the branch's own, first, in its review state's color: green
+# approved, red changes requested, amber pending, grey draft. The transcript gives the rest, oldest first: every PR
+# you or Claude linked to in conversation or Claude Code saw opened, so a Bitbucket PR opened through its CLI shows as
+# well. Those carry no state, so they take PR_COLOR, indigo 200, a link's blue-violet that no git mark or review state
+# uses. PR_MAX keeps the newest that many.
 show_pr="${SHOW_PR-1}"
-pr_icon="${PR_ICON-󰓂}"
+pr_color="${PR_COLOR-#9FA8DA}"
+pr_max="${PR_MAX-4}"
 # A second line while the task list has work left: a meter of done over total in the bars' width, then the task in
 # progress. Claude Code keeps the list under ~/.claude/tasks/<session_id>/. Subagents aren't repeated here, the agent
 # panel below the prompt lists those (see SUBAGENT_BAR_WIDTH). md-format_list_checks U+F0756, indigo 300.
@@ -309,6 +314,7 @@ uint_or bar_width_min 10
 uint_or bar_width_max 64
 uint_or bar_fit_margin 5
 uint_or subagent_bar_width 10
+uint_or pr_max 4
 uint_or cache_warn_at 25 100
 uint_or effort_chevron_fade 45 100
 uint_or effort_chevron_dim 35 100
@@ -1302,7 +1308,11 @@ EOF
 session_dir="${payload_project_dir:-$current_dir_path}"
 git_ctx=""
 ultracode_on=0
-if [ -n "$payload_transcript" ] && { [ "$show_active_repo" = "1" ] || [ "$show_ultracode" = "1" ]; }; then
+transcript_prs=""
+pr_want=0
+[ "$show_pr" = "1" ] && pr_want=$pr_max
+if [ -n "$payload_transcript" ] && { [ "$show_active_repo" = "1" ] || [ "$show_ultracode" = "1" ] \
+     || [ "$show_pr" = "1" ]; }; then
   # The whole file, not its tail. The edits that matter are often thousands of turns back... in a real ticket session
   # the last 256KB of a 2.7MB transcript held no edit at all and the answer sat near the start.
   #
@@ -1316,27 +1326,56 @@ if [ -n "$payload_transcript" ] && { [ "$show_active_repo" = "1" ] || [ "$show_u
   # on an enter for good. So the last marker only counts if the running claude wrote it, which its age against the
   # process's uptime settles. A stale enter shows only when the process itself was launched into ultracode.
   #
-  # One perl slurp answers both. BSD grep runs ~160MB/s and a second pattern is a second pass: grep alone took 30ms on
-  # a 2MB transcript and 460ms on a 72MB one, perl does both in 18ms and 45ms. Fast enough that there's no cache to
-  # keep coherent. Without perl, grep still finds the edit and ultracode stays dark.
+  # Past the branch's own, pull requests aren't in the payload either. A link counts where it was said: a prompt you
+  # typed or queued, a text block of Claude's reply, or a pr-link line (Claude Code saw the PR opened or pushed to).
+  # Tool calls and output don't, since a listing names other people's PRs by the dozen, and every PR a session opened
+  # was said in conversation too. Nor does anything Claude Code injects: memory, skills, meta prompts, task reports.
+  #
+  # One perl slurp answers all three. BSD grep runs ~160MB/s and a second pattern is a second pass: grep alone took 30ms
+  # on a 2MB transcript and 460ms on a 72MB one, perl does both in 18ms and 45ms. Fast enough that there's no cache to
+  # keep coherent. The PRs add one pass at about 0.2ms a MB, the floor for any search of the slurped text, whatever its
+  # anchor. A pattern per forge would be a pass each, and an alternation of their paths, or finding prompt and reply
+  # lines first, ran seven to eighteen times slower. Without perl, grep still finds the edit, and ultracode and the
+  # transcript's PRs stay dark.
   #
   # On stdin, not as a path. Endpoint security (Jamf Protect, measured) holds `perl -e` opening a big file by name for
   # ~400ms at 5% CPU, and a redirect bash opens costs nothing extra.
   if command -v perl >/dev/null 2>&1; then
-    # Prints kind, age in seconds (blank on a marker with no timestamp) and the edit's path, tab-separated. The age is
-    # taken off CLAUDE_STATUSLINE_NOW like every other clock here, and Time::Local only loads when a marker has a time.
+    # Prints kind, age in seconds (blank on a marker with no timestamp), the edit's path and the newest PR_MAX + 1 PR
+    # links, tab-separated, the links space-separated and oldest first, one spare in case the branch's own is among
+    # them. The age is taken off CLAUDE_STATUSLINE_NOW like every other clock here, and Time::Local only loads when a
+    # marker has a time.
     transcript_last=$(LC_ALL=C perl -e 'local $/; my $t = <STDIN>; my ($u, $e, @ts) = ("", "");
       ($u, @ts) = ($1, $2, $3, $4, $5, $6, $7) while $t =~ /"attachment":\{"type":"ultra_effort_(e[nx])[^}]*\}
                            (?:[^\n]*?"timestamp":"(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d))?/gx;
       $e = $1 while $t =~ /"name":"(?:Edit|Write|MultiEdit|NotebookEdit)","input":\{
                            [^}]*"(?:file|notebook)_path":"([^"]*)"/gx;
+      my $want = ($ARGV[0] // "") =~ /^\d+$/ ? $ARGV[0] : 0; my (%pr, $ok); my ($ls, $le) = (1, 0);
+      while ($want && $t =~ m{(https?://[^/\x00-\x20\x7f"\x27\\<>()\[\]\{\}`]+/[^\x00-\x20\x7f"\x27\\<>()\[\]\{\}`]+?
+                               /(?:pulls?|pull-requests|pullrequest|-/merge_requests)/\d{1,9})(?!\w)}gx) {
+        my ($s, $url) = ($-[0], $1);
+        if ($s > $le) {
+          $ls = rindex($t, "\n", $s) + 1; $le = index($t, "\n", $s); $le = length $t if $le < 0;
+          my $h = substr($t, $ls, $le - $ls < 1000 ? $le - $ls : 1000);
+          $ok = $h =~ /\A\{"type":"pr-link"/ ? 1 : $h =~ /\A\{"type":"|"tool_use_id":"/ ? 0
+              : $h =~ /"attachment":\{"type":"queued_command"/ ? 1
+              : $h =~ /"role":"assistant","content":\[/ ? 2
+              : $h =~ /"role":"user","content":(?!"<(?:bash-stdout|local-command-stdout|task-notification)>)/
+                && substr($t, $ls, $le - $ls) !~ /"isMeta":true/ ? 1 : 0;
+        }
+        next if !$ok || $url =~ m{\Ahttps?://api\.|/api/v\d|/rest/api/};
+        if ($ok == 2) { my $b = rindex($t, q({"type":"), $s); next if $b < $ls || substr($t, $b + 9, 5) ne q(text") }
+        $pr{lc $url} = [$s, $url];
+      }
+      my @pr = map { $_->[1] } sort { $a->[0] <=> $b->[0] } values %pr;
+      splice @pr, 0, @pr - $want - 1 if @pr > $want + 1;
       my $age = "";
       if (defined $ts[0]) {
         require Time::Local;
         my $now = ($ENV{CLAUDE_STATUSLINE_NOW} // "") =~ /^\d+$/ ? $ENV{CLAUDE_STATUSLINE_NOW} : time;
         $age = $now - Time::Local::timegm($ts[5], $ts[4], $ts[3], $ts[2], $ts[1] - 1, $ts[0]);
       }
-      print "$u\t$age\t$e"' 2>/dev/null < "$payload_transcript")
+      print "$u\t$age\t$e\t@pr"' "$pr_want" 2>/dev/null < "$payload_transcript")
   else
     transcript_last=$'\t\t'$(grep -o \
       '"name":"\(Edit\|Write\|MultiEdit\|NotebookEdit\)","input":{[^}]*"\(file\|notebook\)_path":"[^"]*"' \
@@ -1345,6 +1384,9 @@ if [ -n "$payload_transcript" ] && { [ "$show_active_repo" = "1" ] || [ "$show_u
   ultra_kind=${transcript_last%%$'\t'*}
   transcript_last=${transcript_last#*$'\t'}
   ultra_age=${transcript_last%%$'\t'*}
+  # grep's line stops at the edit, so a fourth field is perl's.
+  transcript_prs=${transcript_last#*$'\t'}
+  case "$transcript_prs" in *$'\t'*) transcript_prs=${transcript_prs#*$'\t'} ;; *) transcript_prs="" ;; esac
   if [ "$show_ultracode" = "1" ] && [ "$ultra_kind" = "en" ]; then
     ultracode_on=1
     # A marker with no time (or no claude above us) keeps last-marker-wins. Five seconds absorbs etime's rounding.
@@ -1359,6 +1401,7 @@ if [ -n "$payload_transcript" ] && { [ "$show_active_repo" = "1" ] || [ "$show_u
   fi
   if [ "$show_active_repo" = "1" ]; then
     active_file=${transcript_last#*$'\t'}
+    active_file=${active_file%%$'\t'*}
     active_file=${active_file##*_path\":\"}
     active_file=${active_file%\"}
     case "$active_file" in
@@ -1599,7 +1642,65 @@ if [ "$show_branch" = "1" ] && [ -n "$git_toplevel" ]; then
   fi
 fi
 
-# 3. Whether that repo is dirty, and by how many files. Costs a `git status`: ~12ms normally, 59ms on a very large
+# 3. The session's pull requests, right of the branch or worktree: the branch's own from Claude Code's pr field, first
+# and in its review state's color, then the newest others the transcript names, oldest first, in PR_COLOR. The footer
+# has its own badge on the right... this sits with the git cluster, where the eye is.
+pr_text=""
+if [ "$show_pr" = "1" ] && [ "$pr_max" -gt 0 ]; then
+  pr_ansi=""
+  case "$color_mode" in
+    monochrome)  ;;
+    singleColor) pr_ansi=$single_ansi ;;
+    *)           hex_to_ansi "$pr_color"; pr_ansi=$ansi ;;
+  esac
+  js_val=""
+  js_field() {  # <blob> <key> -> js_val, the value with its quotes off
+    js_val=""
+    case "$1" in *"\"$2\":"*) ;; *) return ;; esac
+    local v=${1#*\"$2\":}
+    case "$v" in
+      \"*) v=${v#\"}; js_val=${v%%\"*} ;;
+      *)   v=${v%%,*}; js_val=${v%\}} ;;
+    esac
+  }
+  pr_n=0; pr_own=""; pr_url=""
+  if [ -n "$payload_pr" ]; then
+    js_field "$payload_pr" number;       pr_number=$js_val
+    js_field "$payload_pr" url;          pr_url=$js_val
+    js_field "$payload_pr" review_state; pr_state=$js_val
+    case "$pr_number" in
+      ''|*[!0-9]*) pr_url="" ;;
+      *)
+        case "$pr_state" in
+          approved)          pr_c=$GREEN ;;
+          changes_requested) pr_c=$LEVEL_10 ;;
+          pending)           pr_c=$YELLOW ;;
+          draft)             pr_c=$GRAY ;;
+          *)                 pr_c=$pr_ansi ;;
+        esac
+        case "$payload_pr" in *'"kind":"mr"'*) pr_sigil='!' ;; *) pr_sigil='#' ;; esac
+        link "$pr_url" "$pr_sigil$pr_number"
+        pr_own="${pr_c}${linked}${RESET}"; pr_n=1
+        ;;
+    esac
+  fi
+  # Newest first, so the cap keeps the newest, built right to left so the line reads oldest first. The branch's own
+  # isn't said twice, whatever case its link was written in.
+  pr_rest=$transcript_prs
+  shopt -s nocasematch
+  while [ -n "$pr_rest" ] && [ "$pr_n" -lt "$pr_max" ]; do
+    pr_u=${pr_rest##* }
+    case "$pr_rest" in *' '*) pr_rest=${pr_rest% *} ;; *) pr_rest="" ;; esac
+    case "$pr_u" in "$pr_url") continue ;; */-/merge_requests/*) pr_sigil='!' ;; *) pr_sigil='#' ;; esac
+    link "$pr_u" "$pr_sigil${pr_u##*/}"
+    pr_text="${pr_ansi}${linked}${RESET}${pr_text:+ }${pr_text}"
+    pr_n=$((pr_n + 1))
+  done
+  shopt -u nocasematch
+  [ -n "$pr_own" ] && pr_text="${pr_own}${pr_text:+ }${pr_text}"
+fi
+
+# 4. Whether that repo is dirty, and by how many files. Costs a `git status`: ~12ms normally, 59ms on a very large
 # working tree, so it gets its own switch.
 status_text=""
 if [ "$show_git_status" = "1" ] && [ -n "$git_toplevel" ]; then
@@ -1622,36 +1723,6 @@ EOF
       # Spaced like the branch and worktree glyphs. This mark is wide enough that a glued-on digit reads as part of it.
       status_text="${YELLOW}${git_dirty_icon} ${st_count}${RESET}"
     fi
-  fi
-fi
-
-# 4. The branch's open PR, when Claude Code reports one (pr.number, pr.url, pr.review_state), colored by review
-# state and linked. The footer has its own badge on the right... this one sits with the git cluster, where the eye is.
-pr_text=""
-if [ "$show_pr" = "1" ] && [ -n "$payload_pr" ]; then
-  js_val=""
-  js_field() {  # <blob> <key> -> js_val, the value with its quotes off
-    js_val=""
-    case "$1" in *"\"$2\":"*) ;; *) return ;; esac
-    local v=${1#*\"$2\":}
-    case "$v" in
-      \"*) v=${v#\"}; js_val=${v%%\"*} ;;
-      *)   v=${v%%,*}; js_val=${v%\}} ;;
-    esac
-  }
-  js_field "$payload_pr" number; pr_number=$js_val
-  js_field "$payload_pr" url;    pr_url=$js_val
-  js_field "$payload_pr" review_state; pr_state=$js_val
-  if [ -n "$pr_number" ] && [ "$pr_number" != "null" ]; then
-    case "$pr_state" in
-      approved)          pr_color="$GREEN" ;;
-      changes_requested) pr_color="$LEVEL_10" ;;
-      draft)             pr_color="$GRAY" ;;
-      *)                 pr_color="$YELLOW" ;;
-    esac
-    glyph_label "$pr_icon" "$pr_number" "$pr_color"
-    link "$pr_url" "$glyphed"
-    pr_text="${pr_color}${linked}${RESET}"
   fi
 fi
 
@@ -2521,8 +2592,8 @@ case "$section_separator" in
   *)        separator="$section_separator" ;;   # all whitespace, nothing to color
 esac
 
-# Order: where you are (folder, repo, status), whose account this is, then what it's running (model, context) and what's
-# left of it (S, W, budget). The account leads that run because everything after it belongs to it.
+# Order: where you are (folder, repo, PRs, status), whose account this is, then what it's running (model, context) and
+# what's left of it (S, W, budget). The account leads that run because everything after it belongs to it.
 [ -n "$dir_text" ] && output="${dir_text}"
 
 # Then the repo being worked on, not always the one the cwd is in
@@ -2531,16 +2602,16 @@ if [ -n "$repo_text" ]; then
   output="${output}${repo_text}"
 fi
 
+# Then the session's pull requests, beside the branch
+if [ -n "$pr_text" ]; then
+  [ -n "$output" ] && output="${output}${separator}"
+  output="${output}${pr_text}"
+fi
+
 # Then whether that repo is dirty
 if [ -n "$status_text" ]; then
   [ -n "$output" ] && output="${output}${separator}"
   output="${output}${status_text}"
-fi
-
-# Then its open pull request
-if [ -n "$pr_text" ]; then
-  [ -n "$output" ] && output="${output}${separator}"
-  output="${output}${pr_text}"
 fi
 
 # Then the account

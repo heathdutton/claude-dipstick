@@ -168,11 +168,15 @@ only, and only sessions that rendered... a gauge, not an invoice.
 
 ## Where you are
 
-![clean, then edits in flight, then a linked worktree](images/git.gif)
+![clean, then edits in flight, then a worktree and its PR, then a task folder and its PRs](images/git.gif)
 
-Folder, then the branch (<img src="images/icons/branch.png" width="22" alt="">) or worktree (<img src="images/icons/worktree.png" width="22" alt="">), then clean (<img src="images/icons/clean.png" width="22" alt="">) or
+Folder, then the branch (<img src="images/icons/branch.png" width="22" alt="">) or worktree (<img src="images/icons/worktree.png" width="22" alt="">) and its PRs, then clean (<img src="images/icons/clean.png" width="22" alt="">) or
 how many files are dirty (<img src="images/icons/dirty.png" width="22" alt="">). A cloud (<img src="images/icons/unpushed.png" width="22" alt="">) means the remote hasn't got your commit
-yet, and <img src="images/icons/pr.png" width="22" alt=""> is an open PR. Everything but the dirty count is an OSC 8 link.
+yet. Everything but the dirty count is an OSC 8 link.
+
+The PRs are the session's, a `#123` each (`!123` for a GitLab merge request). The branch's own leads in its review
+state's color, then the newest others you or Claude linked to in conversation, oldest first, so a Bitbucket PR opened
+through its CLI shows too. `PR_MAX` (4) caps them, `PR_COLOR` restyles them, `SHOW_PR=0` drops them.
 
 Root, worktree-ness and branch come off the filesystem. `git status` for the dirty count is the only subprocess, about
 12ms of a 59ms render.
