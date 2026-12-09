@@ -184,10 +184,11 @@ drops it. `gh` (GitHub) or `bkt` (Bitbucket Cloud) gets asked in the background,
 answers are kept in `~/.claude/statusline-prs.tsv`. An open PR is asked again after `PR_STATE_TTL` seconds (300), a
 merged one never, and `PR_STATE_TTL=0` asks nothing.
 
-Left of the PRs sit the session's tickets (<img src="images/icons/ticket.png" width="22" alt="">), each a linked key, `#123` for a GitHub issue. A Jira key
-starting the branch or naming the folder claude started in leads, then the Jira and GitHub issues said in conversation,
-newest first. A key the folder or branch already shows isn't said twice, the icon links to it instead. `TICKET_MAX`
-(2) caps them, `TICKET_COLOR` restyles them, `SHOW_TICKETS=0` drops them.
+Left of the PRs sits the session's ticket (<img src="images/icons/ticket.png" width="22" alt="">), a linked key, `#123` for a GitHub issue. The most
+relevant wins, then the most recent. A Jira key starting the branch you're on comes first, then one starting a PR's
+branch, newest PR first, then the folder claude started in. A Jira or GitHub issue linked in conversation only counts
+after those, since Claude links neighbouring tickets too. `TICKET_MAX` (1) shows more in that order, `TICKET_COLOR`
+restyles them, `SHOW_TICKETS=0` drops them.
 
 A bare key links to `JIRA_URL` when set, else the site of a Jira link said for its project, else the site
 [acli](https://developer.atlassian.com/cloud/acli/) is logged in to. With none of those it isn't shown. A done ticket

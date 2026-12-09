@@ -50,9 +50,10 @@ and the generators for the README's images. README.md documents every element fo
   file through a temp file and rename. That perl sits in bash single quotes, so an apostrophe in its comments breaks
   the script. The lock file's mtime holds forks to one per 30s. The fork measured free even on a 679MB transcript, and
   freeing the slurp first cost 280ms, so don't.
-- **Tickets** ride the same scan, file and child. The perl reads the session's Jira key off the edited repo's HEAD or
-  the folder name itself, since bash finds the branch only after the perl ran. Jira asks go through acli alone:
-  go-jira hangs on a password prompt, and jira-cli ships under the same `jira` binary name.
+- **Tickets** ride the same scan, file and child. The perl reads Jira keys off the edited repo's HEAD, the PR branches
+  the cache holds (a PR row's fourth column, which the lookup fills) and the folder name itself, since bash finds the
+  branch only after the perl ran. That order is relevance, so the cache is read before tickets are picked. Jira asks go
+  through acli alone: go-jira hangs on a password prompt, and jira-cli ships under the same `jira` binary name.
 - **Spend ledger** `~/.claude/statusline-spend.tsv`, written only with `WEEKLY_BUDGET_USD` set. Append-only because
   sessions render concurrently, compacted through temp file and rename, rows keyed by a hash of the account so no
   address lands on disk.

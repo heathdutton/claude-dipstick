@@ -147,14 +147,15 @@ pr_approved_icon="${PR_APPROVED_ICON-󰗠}"
 # background so a render never waits on the network, and kept in ~/.claude/statusline-prs.tsv. An open PR is asked
 # again after this many seconds, a merged one never. 0 asks nothing and shows what's kept.
 pr_state_ttl="${PR_STATE_TTL-300}"
-# The session's tickets, left of its PRs, each a linked key (#123 for a GitHub issue) after md-ticket (U+F0516) in
-# blue grey 200. A Jira key leading the branch or the folder claude started in comes first, then the Jira and GitHub
-# issues said in conversation, newest first. A done one is struck through in grey, asked of acli (Jira) or gh (GitHub)
-# with the PRs and kept in the same file. No tool, or a site acli isn't logged in to, and it's a plain link.
+# The session's ticket, left of its PRs, a linked key (#123 for a GitHub issue) after md-ticket (U+F0516) in blue grey
+# 200. The most relevant wins, then the most recent: a Jira key leading the branch being worked on, then the branches of
+# the session's PRs, then the folder claude started in, and only then a Jira or GitHub issue linked in conversation. A
+# done one is struck through in grey, asked of acli (Jira) or gh (GitHub) with the PRs and kept in the same file. No
+# tool, or a site acli isn't logged in to, and it's a plain link. TICKET_MAX shows that many, in that order.
 show_tickets="${SHOW_TICKETS-1}"
 ticket_icon="${TICKET_ICON-󰔖}"
 ticket_color="${TICKET_COLOR-#B0BEC5}"
-ticket_max="${TICKET_MAX-2}"
+ticket_max="${TICKET_MAX-1}"
 # Where a bare key from the branch or folder links. Blank takes the site of a Jira link said in conversation for the
 # same project, then the site acli is logged in to. With none of those the key isn't shown, there's nothing to open.
 jira_url="${JIRA_URL-}"
@@ -335,7 +336,7 @@ uint_or bar_fit_margin 5
 uint_or subagent_bar_width 10
 uint_or pr_max 4
 uint_or pr_state_ttl 300
-uint_or ticket_max 2
+uint_or ticket_max 1
 uint_or cache_warn_at 25 100
 uint_or effort_chevron_fade 45 100
 uint_or effort_chevron_dim 35 100
@@ -1404,6 +1405,15 @@ if [ -n "$payload_transcript" ] && { [ "$show_active_repo" = "1" ] || [ "$show_u
       my @pr = map { $_->[1] } sort { $b->[0] <=> $a->[0] } values %pr;
       $#pr = $want if @pr > $want + 1;
       my @tk = map { $_->[1] } sort { $b->[0] <=> $a->[0] } values %tk;
+      my ($c, $ttl, $pj, %st, @ask) = @ARGV[1 .. 3];
+      if ($want && ($pj // "") =~ /"url":"(https:[^"\\\x00-\x20]+)"/) {
+        my $o = $1; @pr = ($o, grep { lc($_) ne lc $o } @pr);
+      }
+      # A row is the link, its state, when it was asked, and for a PR its branch.
+      my $rows = sub { my ($h, $f) = @_; return if (-s $c // 0) > 262144; open $f, "<", $c or return; local $/ = "\n";
+        while (<$f>) { chomp; my @r = split /\t/; $h->{lc $r[0]} = [@r] if (@r == 3 || @r == 4) && $r[2] =~ /\A\d+\z/ }
+      };
+      $rows->(\%st) if (@pr || $tw) && $c;
       # The site acli is logged in to: its current profile, else its first.
       my $acli = sub {
         open my $f, "<", "$ENV{HOME}/.config/acli/jira_config.yaml" or return "";
@@ -1414,8 +1424,10 @@ if [ -n "$payload_transcript" ] && { [ "$show_active_repo" = "1" ] || [ "$show_u
         }
         return lc $site;
       };
-      # The session ticket leads, a Jira key starting the branch of the repo last edited (the cwd, when that edit sat
-      # in no repo), or the name of the folder claude started in. Version-like names (UTF-8, ISO-8601) never count.
+      # The most relevant ticket leads, then the most recent. A Jira key starting the branch of the repo last edited
+      # (the cwd, when that edit sat in no repo) is the work now. Then the branches of the PRs, newest first, then
+      # the name of the folder claude started in. A ticket only linked in conversation comes after all of those, since
+      # Claude links the tickets next door too (an epic, a follow-up it filed). Version-like names never count.
       my ($ju, $sd, $cd) = @ARGV[5 .. 7];
       if ($tw) {
         my $head = sub {
@@ -1431,24 +1443,22 @@ if [ -n "$payload_transcript" ] && { [ "$show_active_repo" = "1" ] || [ "$show_u
           return;
         };
         my $br = ($e =~ m{\A/} && -e $e ? $head->($e =~ s{/[^/]*\z}{}r) : undef) // $head->($cd // "") // "";
-        my ($key) = map { m{\A(?:[\w.-]+/)*(?!(?:UTF|ISO|SHA|RFC|CVE|PEP)-)([A-Z][A-Z0-9]{1,9}-[1-9]\d{0,6})(?!\w)}
-          ? $1 : () } $br, ($sd // "") =~ s{.*/}{}r;
-        if ($key) {
+        my (@key, %seen, @ctx, $as);
+        for ($br, (map { ($st{lc $_} || [])->[3] // "" } @pr), ($sd // "") =~ s{.*/}{}r) {
+          push @key, $1 if m{\A(?:[\w.-]+/)*(?!(?:UTF|ISO|SHA|RFC|CVE|PEP)-)([A-Z][A-Z0-9]{1,9}-[1-9]\d{0,6})(?!\w)}
+            && !$seen{$1}++;
+        }
+        for my $key (@key) {
           my $p = $key =~ s/-\d+\z//r;
           my ($b) = ($ju // "") =~ m{\A(https?://[^\s"\x27\\<>]+?)/*\z};
           ($b) = map { m{\A(.+)/browse/\Q$p\E-\d+\z}i ? $1 : () } @tk unless $b;
-          if (!$b) { my $a = $acli->(); $b = "https://$a" if $a }
-          @tk = ("$b/browse/$key", grep { lc($_) ne lc "$b/browse/$key" } @tk) if $b;
+          if (!$b) { $as //= $acli->(); $b = "https://$as" if $as }
+          push @ctx, "$b/browse/$key" if $b;
         }
+        my %ctx = map { lc($_) => 1 } @ctx;
+        @tk = (@ctx, grep { !$ctx{lc $_} } @tk);
       }
       $#tk = $tw - 1 if @tk > $tw;
-      my ($c, $ttl, $pj, %st, @ask) = @ARGV[1 .. 3];
-      if ($want && ($pj // "") =~ /"url":"(https:[^"\\\x00-\x20]+)"/) {
-        my $o = $1; @pr = ($o, grep { lc($_) ne lc $o } @pr);
-      }
-      my $rows = sub { my ($h, $f) = @_; return if (-s $c // 0) > 262144; open $f, "<", $c or return; local $/ = "\n";
-        while (<$f>) { chomp; my @r = split /\t/; $h->{lc $r[0]} = [@r] if @r == 3 && $r[2] =~ /\A\d+\z/ } };
-      $rows->(\%st) if (@pr || @tk) && $c;
       for (@pr) {
         my $r = $st{lc $_} || [$_, "", 0];
         push @ask, $_ if $ttl && $r->[1] ne "merged" && time - $r->[2] >= $ttl
@@ -1479,19 +1489,20 @@ if [ -n "$payload_transcript" ] && { [ "$show_active_repo" = "1" ] || [ "$show_u
               next if $r && ($r->[1] eq "merged" || time - $r->[2] < $ttl);
               # acli answers for one site, so a ticket elsewhere is kept as unknown and waits out the TTL.
               my ($jh, $jk) = $pu =~ m{\Ahttps?://([^/]+)(?:/.*)?/browse/([A-Z][A-Z0-9_]+-\d+)\z}i;
-              # The state and how many approve, as "OPEN 1". A GitHub reviewer counts by their last review that
-              # approved, asked for changes or was dismissed, since latestReviews in gh lets a later comment hide an
-              # approval. No apostrophes anywhere in here, this whole program sits in single quotes.
+              # The state, how many approve and the branch, as "OPEN 1 fix-login". A GitHub reviewer counts by their
+              # last review that approved, asked for changes or was dismissed, since latestReviews in gh lets a later
+              # comment hide an approval. No apostrophes anywhere in here, this whole program sits in single quotes.
               my @cmd = $jk ? (lc $jh eq ($site //= $acli->())
                   ? (qw(acli jira workitem view), $jk, qw(--json --fields status)) : ())
                 : $pu =~ m{/issues/\d+\z} ? (qw(gh issue view), $pu, qw(--json state -q), q{.state + " 0"})
-                : $pu =~ m{\Ahttps://github\.com/}i ? (qw(gh pr view), $pu, qw(--json state,reviews -q),
+                : $pu =~ m{\Ahttps://github\.com/}i ? (qw(gh pr view), $pu, qw(--json state,reviews,headRefName -q),
                   q{.state + " " + (reduce (.reviews[]? | select(.state != "COMMENTED" and .state != "PENDING"))}
-                  . q{ as $r ({}; .[$r.author.login] = $r.state) | map(select(. == "APPROVED")) | length | tostring)})
+                  . q{ as $r ({}; .[$r.author.login] = $r.state) | map(select(. == "APPROVED")) | length | tostring)}
+                  . q{ + " " + (.headRefName // "")})
                 : $pu =~ m{\Ahttps://bitbucket\.org/([\w.-]+)/([\w.-]+)/pull-requests/(\d+)\z}i
                 ? (qw(bkt pr view), $3, "--workspace=$1", "--repo=$2", qw(--json --jq),
                   q{.pull_request.state + " " + ([.pull_request.participants[]? | select(.approved == true)]}
-                  . q{ | length | tostring)}) : next;
+                  . q{ | length | tostring) + " " + (.pull_request.source.branch.name // "")}) : next;
               if (!@cmd) { $row{lc $pu} = [$pu, "?", time]; next }
               my $kid = open(my $p, "-|") // next; my $out = "";
               if (!$kid) { exec { $cmd[0] } @cmd; POSIX::_exit(127) }
@@ -1501,9 +1512,10 @@ if [ -n "$payload_transcript" ] && { [ "$show_active_repo" = "1" ] || [ "$show_u
               # A Jira status sorts into new, indeterminate or done. Only done is struck.
               $out = $out =~ /"statusCategory"\s*:\s*\{[^{}]*"key"\s*:\s*"(\w+)"/
                 ? ($1 eq "done" ? "CLOSED 0" : "OPEN 0") : "" if $jk;
-              my ($s, $ok) = $out =~ /\A"?(OPEN|MERGED|CLOSED|DECLINED|SUPERSEDED) (\d+)"?\s*\z/ ? (lc $1, $2) : ("?");
+              my ($s, $ok, $pb) = $out =~ /\A"?(OPEN|MERGED|CLOSED|DECLINED|SUPERSEDED) (\d+) ?([^\s"]{1,255})?"?\s*\z/
+                ? (lc $1, $2, $3) : ("?");
               $s = $s =~ /\A(?:declined|superseded)\z/ ? "closed" : $s eq "open" && $ok ? "approved" : $s;
-              $row{lc $pu} = [$pu, $s, time];
+              $row{lc $pu} = [$pu, $s, time, defined $pb ? $pb : ()];
             }
             my @keep = sort { $b->[2] <=> $a->[2] } values %row; $#keep = 199 if @keep > 200;
             open my $w, ">", "$c.tmp" or die; print $w join("\t", @$_), "\n" for @keep;
@@ -1858,8 +1870,8 @@ if [ "$show_pr" = "1" ] && [ "$pr_max" -gt 0 ]; then
 fi
 
 # 3b. The session's tickets, left of its PRs: a key each (#123 for a GitHub issue), linked, after one TICKET_ICON. Done
-# ones strike through in grey like a merged PR. A key the folder or branch already shows isn't said twice, the icon
-# links to it instead.
+# ones strike through in grey like a merged PR. The key shows even where the folder or branch already says it, so the
+# icon never reads as another ticket's label.
 ticket_text=""
 if [ "$show_tickets" = "1" ] && [ -n "$transcript_tickets" ]; then
   tk_ansi=""
@@ -1869,36 +1881,17 @@ if [ "$show_tickets" = "1" ] && [ -n "$transcript_tickets" ]; then
     *)           hex_to_ansi "$ticket_color"; tk_ansi=$ansi ;;
   esac
   tk_done="${GRAY}"$'\033[9m'
-  tk_head=""
   tk_rest=$transcript_tickets
-  shopt -s nocasematch
   while [ -n "$tk_rest" ]; do
     tk_u=${tk_rest%% *}
     case "$tk_rest" in *' '*) tk_rest=${tk_rest#* } ;; *) tk_rest="" ;; esac
     tk_s=${tk_u%%:*}; tk_u=${tk_u#*:}
     case "$tk_u" in */issues/*) tk_label="#${tk_u##*/}" ;; *) tk_label=${tk_u##*/} ;; esac
-    case "$tk_s" in c) tk_c=$tk_done ;; *) tk_c=$tk_ansi ;; esac
-    if [ -z "$tk_head" ] && [ -n "$ticket_icon" ]; then
-      case "$tk_label" in
-        '#'*) ;;
-        *)
-          case "$dir_label|$git_branch" in
-            "$tk_label|"*|"$tk_label"[!0-9]*"|"*|*"|$tk_label"|*"|$tk_label"[!0-9]*|*"|"*/"$tk_label" \
-              |*"|"*/"$tk_label"[!0-9]*)
-              link "$tk_u" "$ticket_icon"; tk_head="${tk_c}${linked}${RESET}"; continue ;;
-          esac
-          ;;
-      esac
-    fi
     link "$tk_u" "$tk_label"
+    case "$tk_s" in c) tk_c=$tk_done ;; *) tk_c=$tk_ansi ;; esac
     ticket_text="${ticket_text}${ticket_text:+ }${tk_c}${linked}${RESET}"
   done
-  shopt -u nocasematch
-  if [ -n "$tk_head" ]; then
-    ticket_text="${tk_head}${ticket_text:+ }${ticket_text}"
-  elif [ -n "$ticket_icon" ]; then
-    ticket_text="${tk_ansi}${ticket_icon}${RESET} ${ticket_text}"
-  fi
+  [ -n "$ticket_icon" ] && ticket_text="${tk_ansi}${ticket_icon}${RESET} ${ticket_text}"
 fi
 
 # 4. Whether that repo is dirty, and by how many files. Costs a `git status`: ~12ms normally, 59ms on a very large
