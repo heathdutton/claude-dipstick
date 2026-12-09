@@ -115,6 +115,8 @@ account Heath claude_max default_claude_max_20x
 APP="$WORK/preview-app"
 git init -q -b main "$APP" 2>/dev/null
 git -C "$APP" -c user.name=preview -c user.email=preview@example.com commit -q --allow-empty -m init 2>/dev/null
+# As if pushed, so the unpushed cloud shows only where a scene means it to.
+git -C "$APP" update-ref refs/remotes/origin/main HEAD 2>/dev/null
 
 # The scenario clock. hour0 is the top of the current hour, so the session window opens there and closes five hours on
 # and its reset reads "4pm" not "3:52pm". A frame's "now" is hour0 plus however far in the scenario says it is.
@@ -302,6 +304,12 @@ s_cost() {
   frame claude-opus-5 high 45 "" 0 0 0 27.4 "$APP" "" "$hold"
   account Heath claude_max default_claude_max_20x
 }
+# PRs come off the transcript, from links said in conversation, so a frame that has some says them in a reply.
+pr_said() {  # <link>... -> $WORK/prs.jsonl, a transcript where Claude's reply names them
+  local head='{"parentUuid":"p","isSidechain":false,"message":{"model":"m","id":"msg","type":"message",'
+  printf '%s"role":"assistant","content":[{"type":"text","text":"Opened %s"}]},"type":"assistant","uuid":"x"}\n' \
+    "$head" "$*" > "$WORK/prs.jsonl"
+}
 s_git() {
   caption="Clean, edits in flight, a worktree, its ticket and PR, then a task folder elsewhere, one PR merged, one approved."
   # A key in the branch or folder names the ticket, and JIRA_URL is where it links, since the preview has no acli.
@@ -311,11 +319,6 @@ s_git() {
   frame claude-opus-5 high 25 14 3000 6 $((2 * 86400)) 0 "$APP" "" "$hold"
   rm -f "$APP/one.txt" "$APP/two.txt" "$APP/three.txt"
   git -C "$APP" worktree add -q "$WORK/preview-app-PROJ-123" -b PROJ-123 2>/dev/null
-  # PRs come off the transcript, from links said in conversation, so each frame that has some says them in a reply.
-  pr_said() {  # <link>... -> a transcript where Claude's reply names them
-    printf '{"parentUuid":"p","isSidechain":false,"message":{"model":"m","id":"msg","type":"message","role":"assistant",%s\n' \
-      "\"content\":[{\"type\":\"text\",\"text\":\"Opened $*\"}]},\"type\":\"assistant\",\"uuid\":\"x\"}" > "$WORK/prs.jsonl"
-  }
   pr_said https://github.com/acme/app/pull/482
   frame_transcript="$WORK/prs.jsonl"
   frame claude-opus-5 high 25 14 3000 6 $((2 * 86400)) 0 "$WORK/preview-app-PROJ-123" "" "$hold"
@@ -642,9 +645,21 @@ SOCIALPY
 # Columns are measured off the rendered line rather than guessed, so the stems stay attached when an element changes
 # width. Labels pack upward: each takes the lowest row where its own text and the stem under it are both clear.
 emit_callout() {
-  local out=$1 line
-  # The unpushed mark is real but it crowds the left, and the diagram is about the parts that are always there.
-  line=$(SHOW_UNPUSHED=0 frame_line claude-opus-5 high 28 34 6300 22 $((2 * 86400)) 0 "$APP" 140)
+  local out=$1 line repo="$WORK/callout/preview-app" bb=https://bitbucket.org/acme/app/pull-requests
+  # A ticket branch with work the remote lacks, and two PRs said in conversation, one approved and one merged, so
+  # every git mark the line has gets its label. JIRA_URL stands in for acli, which the preview has none of.
+  if [ ! -d "$repo" ]; then
+    git init -q -b PROJ-123-dedupe "$repo" 2>/dev/null
+    git -C "$repo" -c user.name=preview -c user.email=preview@example.com commit -q --allow-empty -m init 2>/dev/null
+    printf 'x\n' > "$repo/one.txt"; printf 'y\n' > "$repo/two.txt"
+  fi
+  pr_said "$bb/479" "$bb/482"
+  mkdir -p "$WORK/home/.claude"
+  printf '%s\t%s\t%s\n' "$bb/482" approved 1 "$bb/479" merged 1 > "$WORK/home/.claude/statusline-prs.tsv"
+  frame_transcript="$WORK/prs.jsonl"
+  line=$(JIRA_URL=https://acme.atlassian.net frame_line claude-opus-5 high 28 34 6300 22 $((2 * 86400)) 0 "$repo" 150)
+  frame_transcript=""
+  rm -f "$WORK/home/.claude/statusline-prs.tsv"
 
   printf '%s' "$line" > "$WORK/callout.line"
   CALLOUT_LINE="$WORK/callout.line" CALLOUT_THEME="$WORK/theme.json" CALLOUT_OUT="$WORK/callout.cast" \
@@ -663,8 +678,12 @@ def col(needle, start=0):
 
 # Anchored on what the line actually renders, left to right.
 folder = col("app")
-branch = col("main")
-clean  = col("✓")
+branch = col("PROJ-123-")
+ticket = col("\U000f0516")                    # the ticket glyph, ahead of its key
+pr     = col("#")
+ok     = col("\U000f05e0")                    # the approval check after an open PR
+cloud  = col("\U000f0167")                    # commits the remote lacks
+dirty  = col("\U000f0993")                    # files not committed, and how many
 acct   = col("\U000f01a5")                     # the tier glyph, so the label covers the mark and the name after it
 model  = col("\U000f0764")                     # the family shape, first cell of the meter
 ctx    = col("₂₈")                   # the context number, so the stem lands mid-meter
@@ -678,7 +697,8 @@ stamps = [m.start() for m in re.finditer(
 
 pace = col("┃")                      # the pace marker in the 5-hour bar, where the clock has got to
 
-TARGETS = [(folder, "folder"), (branch, "branch, or worktree"), (clean, "changes"),
+TARGETS = [(folder, "folder"), (branch, "branch, or worktree"), (ticket, "ticket"), (pr, "PRs"),
+           (ok, "approved"), (cloud, "unpushed"), (dirty, "changes"),
            (acct, "account & type"), (model, "model"), (ctx, "context used"), (eff, "effort"),
            (sess, "5-hour usage"), (pace, "pace marker"), (stamps[0] if stamps else None, "next session"),
            (week, "week usage"), (stamps[1] if len(stamps) > 1 else None, "next week")]
