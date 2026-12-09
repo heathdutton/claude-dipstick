@@ -30,8 +30,8 @@ SIZE, RADIUS, INSET = 128, 26, 26
 CHIP_BG = (35, 37, 35, 255)
 
 # Each chip takes the color that element wears on the line, so it reads as a zoomed crop rather than a new palette.
-CYAN, GREEN, PLUM, AMBER, BLUE, RED, TRACK, VIOLET = (
-    "#4DD0E1", "#66BB6A", "#C77DBB", "#FFA726", "#7986CB", "#EF5350", "#5A6A6E", "#D0B4FF")
+CYAN, GREEN, PLUM, AMBER, BLUE, RED, TRACK, VIOLET, SLATE = (
+    "#4DD0E1", "#66BB6A", "#C77DBB", "#FFA726", "#7986CB", "#EF5350", "#5A6A6E", "#D0B4FF", "#B0BEC5")
 
 # (file name, config key in statusline.sh, color)
 FROM_CONFIG = [
@@ -54,6 +54,8 @@ FROM_CONFIG = [
     ("branch", "BRANCH_ICON", GREEN),
     ("dirty", "GIT_DIRTY_ICON", AMBER),
     ("unpushed", "UNPUSHED_ICON", AMBER),
+    ("approved", "PR_APPROVED_ICON", GREEN),
+    ("ticket", "TICKET_ICON", SLATE),
     ("tasks", "TASK_ICON", BLUE),
     ("cache", "CACHE_ICON", RED),
 ]

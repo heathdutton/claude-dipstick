@@ -168,19 +168,31 @@ only, and only sessions that rendered... a gauge, not an invoice.
 
 ## Where you are
 
-![clean, then edits in flight, then a worktree and its PR, then a task folder and its PRs, one merged](images/git.gif)
+![clean, then edits in flight, then a worktree with its ticket and PR, then a task folder and its PRs, one merged and one approved](images/git.gif)
 
 Folder, then the branch (<img src="images/icons/branch.png" width="22" alt="">) or worktree (<img src="images/icons/worktree.png" width="22" alt="">) and its PRs, then clean (<img src="images/icons/clean.png" width="22" alt="">) or
-how many files are dirty (<img src="images/icons/dirty.png" width="22" alt="">). A cloud (<img src="images/icons/unpushed.png" width="22" alt="">) means the remote hasn't got your commit
-yet. Everything but the dirty count is an OSC 8 link.
+how many files are dirty (<img src="images/icons/dirty.png" width="22" alt="">). A cloud (<img src="images/icons/unpushed.png" width="22" alt="">) ahead of either means the remote hasn't
+got your commit yet. Everything but those three marks is an OSC 8 link.
 
 The PRs are the session's, a `#123` each (`!123` for a GitLab merge request). The branch's own leads in its review
 state's color, then the others you or Claude linked to in conversation, newest first, so a Bitbucket PR opened through
 its CLI shows too. `PR_MAX` (4) caps them, `PR_COLOR` restyles them, `SHOW_PR=0` drops them.
 
-A merged or closed one is struck through in grey. `gh` (GitHub) or `bkt` (Bitbucket Cloud) gets asked in the
-background, never while a render waits, and the answers are kept in `~/.claude/statusline-prs.tsv`. An open PR is asked
-again after `PR_STATE_TTL` seconds (300), a merged one never, and `PR_STATE_TTL=0` asks nothing.
+A merged or closed one is struck through in grey. An open one with an approval gets a check (<img src="images/icons/approved.png" width="22" alt="">) after its
+number. The branch's own gets it too, while GitHub still calls it pending. `PR_APPROVED_ICON` swaps the check, blank
+drops it. `gh` (GitHub) or `bkt` (Bitbucket Cloud) gets asked in the background, never while a render waits, and the
+answers are kept in `~/.claude/statusline-prs.tsv`. An open PR is asked again after `PR_STATE_TTL` seconds (300), a
+merged one never, and `PR_STATE_TTL=0` asks nothing.
+
+Left of the PRs sit the session's tickets (<img src="images/icons/ticket.png" width="22" alt="">), each a linked key, `#123` for a GitHub issue. A Jira key
+starting the branch or naming the folder claude started in leads, then the Jira and GitHub issues said in conversation,
+newest first. A key the folder or branch already shows isn't said twice, the icon links to it instead. `TICKET_MAX`
+(2) caps them, `TICKET_COLOR` restyles them, `SHOW_TICKETS=0` drops them.
+
+A bare key links to `JIRA_URL` when set, else the site of a Jira link said for its project, else the site
+[acli](https://developer.atlassian.com/cloud/acli/) is logged in to. With none of those it isn't shown. A done ticket
+is struck through in grey. acli gets asked about its own site's tickets and `gh` about GitHub issues, in the background
+with the PRs. No acli, or a ticket on another site, and it's a plain link.
 
 Root, worktree-ness and branch come off the filesystem. `git status` for the dirty count is the only subprocess a
 render waits on, about 12ms of a 59ms render.

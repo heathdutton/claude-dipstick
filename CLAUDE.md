@@ -44,10 +44,15 @@ and the generators for the README's images. README.md documents every element fo
   markers and the session's PR links. Each pattern is another pass at about 0.2ms a MB, so a new question joins that
   perl rather than reading again. Whether a line's links count is read off its first bytes, so Claude Code reordering
   its JSON keys would quietly empty the PR list, and the selftest's fixtures only copy today's order.
-- **PR states** are the one network question, so a render only reads `~/.claude/statusline-prs.tsv`. A shown PR whose
-  entry is stale gets a child, forked by that perl into its own session, that asks `gh` or `bkt` (list-form exec, 10s a
-  call) under an flock and rewrites the file through a temp file and rename. The lock file's mtime holds forks to one
-  per 30s. The fork measured free even on a 679MB transcript, and freeing the slurp first cost 280ms, so don't.
+- **PR states** (merged, closed, open, approved) are the one network question, so a render only reads
+  `~/.claude/statusline-prs.tsv`. A shown PR whose entry is stale, the branch's own included, gets a child, forked by
+  that perl into its own session, that asks `gh` or `bkt` (list-form exec, 10s a call) under an flock and rewrites the
+  file through a temp file and rename. That perl sits in bash single quotes, so an apostrophe in its comments breaks
+  the script. The lock file's mtime holds forks to one per 30s. The fork measured free even on a 679MB transcript, and
+  freeing the slurp first cost 280ms, so don't.
+- **Tickets** ride the same scan, file and child. The perl reads the session's Jira key off the edited repo's HEAD or
+  the folder name itself, since bash finds the branch only after the perl ran. Jira asks go through acli alone:
+  go-jira hangs on a password prompt, and jira-cli ships under the same `jira` binary name.
 - **Spend ledger** `~/.claude/statusline-spend.tsv`, written only with `WEEKLY_BUDGET_USD` set. Append-only because
   sessions render concurrently, compacted through temp file and rename, rows keyed by a hash of the account so no
   address lands on disk.

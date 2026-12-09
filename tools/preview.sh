@@ -303,7 +303,9 @@ s_cost() {
   account Heath claude_max default_claude_max_20x
 }
 s_git() {
-  caption="Clean, edits in flight, a worktree and its PR, then a task folder checked out elsewhere, one PR merged."
+  caption="Clean, edits in flight, a worktree, its ticket and PR, then a task folder elsewhere, one PR merged, one approved."
+  # A key in the branch or folder names the ticket, and JIRA_URL is where it links, since the preview has no acli.
+  local JIRA_URL=https://acme.atlassian.net; export JIRA_URL
   frame claude-opus-5 high 25 14 3000 6 $((2 * 86400)) 0 "$APP" "" "$hold"
   printf 'x\n' > "$APP/one.txt"; printf 'y\n' > "$APP/two.txt"; printf 'z\n' > "$APP/three.txt"
   frame claude-opus-5 high 25 14 3000 6 $((2 * 86400)) 0 "$APP" "" "$hold"
@@ -330,7 +332,8 @@ s_git() {
   fi
   pr_said https://bitbucket.org/acme/api/pull-requests/56 https://bitbucket.org/acme/api/pull-requests/57
   mkdir -p "$WORK/home/.claude"
-  printf 'https://bitbucket.org/acme/api/pull-requests/56\tmerged\t1\n' > "$WORK/home/.claude/statusline-prs.tsv"
+  printf '%s\t%s\t%s\n' https://bitbucket.org/acme/api/pull-requests/56 merged 1 \
+    https://bitbucket.org/acme/api/pull-requests/57 approved 1 > "$WORK/home/.claude/statusline-prs.tsv"
   frame_transcript="$WORK/prs.jsonl"
   frame claude-opus-5 high 25 14 3000 6 $((2 * 86400)) 0 "$task" "" "$hold"
   frame_transcript=""

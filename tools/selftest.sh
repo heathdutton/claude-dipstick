@@ -107,9 +107,10 @@ mkdir -p "$WORK/home/.claude"
 [ -f "$cj" ] && cp "$cj" "$WORK/home/"
 HOME="$WORK/home"; export HOME
 
-# Nor does any render here reach a forge: gh and bkt are fakes, first on PATH. Each logs its call to FAKE_PR_LOG, then
-# answers a PR's state out of FAKE_PR_STATES ("<number> <STATE>" lines) after FAKE_PR_SLEEP seconds, or fails when
-# that file doesn't name it. FAKE_PR_HANG becomes a sleep that never answers.
+# Nor does any render here reach a forge: gh, bkt and acli are fakes, first on PATH. Each logs its call to FAKE_PR_LOG,
+# then answers a PR's state and approvals out of FAKE_PR_STATES ("<number or key> <STATE> [approvals]" lines) after
+# FAKE_PR_SLEEP seconds, or fails when that file doesn't name it. acli answers a Jira status category as JSON.
+# FAKE_PR_HANG becomes a sleep that never answers.
 mkdir -p "$WORK/bin"
 cat > "$WORK/bin/gh" <<'EOF'
 #!/bin/bash
@@ -118,11 +119,16 @@ printf '%s\n' "${0##*/} $*" >> "${FAKE_PR_LOG:-/dev/null}"
 [ -n "${FAKE_PR_SLEEP:-}" ] && sleep "$FAKE_PR_SLEEP"
 n=""
 for a in "$@"; do case "$a" in *[0-9]) n=${a##*/} ;; esac; done
-s=$(awk -v n="$n" '$1 == n { print $2 }' "${FAKE_PR_STATES:-/dev/null}" 2>/dev/null)
+s=$(awk -v n="$n" '$1 == n { print $2, $3 + 0 }' "${FAKE_PR_STATES:-/dev/null}" 2>/dev/null)
 [ -n "$s" ] || exit 1
-case "${0##*/}" in bkt) printf '"%s"\n' "$s" ;; *) printf '%s\n' "$s" ;; esac
+case "${0##*/}" in
+  bkt)  printf '"%s"\n' "$s" ;;
+  acli) printf '{"key": "%s",\n "fields": {"status": {"statusCategory": {"key": "%s", "name": "x"}}}}\n' \
+          "$n" "${s%% *}" ;;
+  *)    printf '%s\n' "$s" ;;
+esac
 EOF
-chmod +x "$WORK/bin/gh"; ln -s gh "$WORK/bin/bkt"
+chmod +x "$WORK/bin/gh"; ln -s gh "$WORK/bin/bkt"; ln -s gh "$WORK/bin/acli"
 PATH="$WORK/bin:$PATH"; export PATH
 
 echo ""
@@ -629,8 +635,8 @@ esac
 
 echo ""
 echo "== links and unpushed =="
-# With an origin the branch links to its page, and till the remote has the commit the unpushed mark follows the name. No
-# network... the remote ref is written by hand.
+# With an origin the branch links to its page, and till the remote has the commit the unpushed mark leads the clean or
+# dirty mark. No network... the remote ref is written by hand.
 unpushed="$(cfg UNPUSHED_ICON)"
 [ -n "$unpushed" ] || unpushed="󰅧"
 git -C "$WORK/repo" remote add origin git@github.com:acme/app.git 2>/dev/null
@@ -640,8 +646,12 @@ case "$raw" in
   *) echo "  FAIL -- no branch link in: $(printf '%s' "$raw" | strip)"; exit 1 ;;
 esac
 case "$(printf '%s' "$raw" | strip)" in
-  *"main $unpushed"*) echo "  OK -- unpushed mark while origin lacks the branch" ;;
-  *) echo "  FAIL -- unpushed mark missing"; exit 1 ;;
+  *"main  $unpushed ✓"*) echo "  OK -- unpushed mark beside the clean mark while origin lacks the branch" ;;
+  *) echo "  FAIL -- unpushed mark missing: $(printf '%s' "$raw" | strip)"; exit 1 ;;
+esac
+case "$(cd "$WORK/repo" && SHOW_GIT_STATUS=0 bash "$ROOT/statusline.sh" < <(payload "" "lnk") | strip)" in
+  *"main  $unpushed  "*) echo "  OK -- the unpushed mark stays without the clean or dirty mark" ;;
+  *) echo "  FAIL -- SHOW_GIT_STATUS=0 lost the unpushed mark"; exit 1 ;;
 esac
 git -C "$WORK/repo" update-ref refs/remotes/origin/main HEAD
 case "$(wt_render "$WORK/repo")" in
@@ -708,7 +718,7 @@ esac
 own="{\"number\":11,\"url\":\"${bb/acme/ACME}/11\",\"review_state\":\"approved\"}"
 own_raw="$(pr_render "$WORK/pr.jsonl" "$own")"
 case "$(printf '%s' "$own_raw" | strip)" in
-  *"main  #11 #2 !17 #10  "*) echo "  OK -- the branch's own PR leads, once" ;;
+  *"main  #11󰗠 #2 !17 #10  "*) echo "  OK -- the branch's own PR leads, once, approved with a check" ;;
   *) echo "  FAIL -- with the branch's PR: $(printf '%s' "$own_raw" | strip)"; exit 1 ;;
 esac
 case "$own_raw" in
@@ -750,10 +760,10 @@ fi
 echo ""
 echo "== pull request states =="
 # Whether a PR merged is a network question, so a render reads the cache and forks a child to ask, never waiting on
-# it. The fakes answer 2 merged, 10 open, 11 declined, and fail on 6. The newest five get asked (one spare for the
-# branch's own), all but !17, a GitLab MR nothing asks about.
+# it. The fakes answer 2 merged (approved first), 10 open with an approval, 11 declined, and fail on 6. The newest five
+# get asked (one spare for the branch's own), all but !17, a GitLab MR nothing asks about.
 st_log="$WORK/st-lookups"; : > "$st_log"
-printf '2 MERGED\n10 OPEN\n11 DECLINED\n' > "$WORK/st-states"
+printf '2 MERGED 1\n10 OPEN 1\n11 DECLINED\n' > "$WORK/st-states"
 st_render() {  # <home> <transcript> [VAR=value...] -> the raw line
   local h=$1 t=$2 p; shift 2
   p="$(cd "$WORK/repo" && payload "" "st")"
@@ -784,13 +794,14 @@ case "$(printf '%s' "$st_raw" | strip)" in
 esac
 settle "$st_cache" /dev/null || { echo "  FAIL -- the lookups never wrote the cache"; exit 1; }
 case "$(tr '\n' ' ' < "$st_log")" in
-  "bkt pr view 2 --workspace=acme --repo=etl --json --jq .pull_request.state "*" 11 "*" 10 "*" 6 "*)
+  "bkt pr view 2 --workspace=acme --repo=etl --json --jq .pull_request.state + "*" 11 "*" 10 "*" 6 "*)
     [ "$(asked)" -eq 4 ] && echo "  OK -- one bkt call each, newest first, never a shell" \
       || { echo "  FAIL -- $(asked) lookups for 4 PRs"; exit 1; } ;;
   *) echo "  FAIL -- lookups: $(cat "$st_log")"; exit 1 ;;
 esac
 case "$(awk -F'\t' '{ sub(/.*\//, "", $1); print $1 "=" $2 }' "$st_cache" | sort -n | tr '\n' ' ')" in
-  "2=merged 6=? 10=open 11=closed ") echo "  OK -- declined is closed, a failed lookup is kept as unknown" ;;
+  "2=merged 6=? 10=approved 11=closed ")
+    echo "  OK -- declined is closed, open with an approval is approved, a failed lookup is unknown" ;;
   *) echo "  FAIL -- cached states: $(cat "$st_cache")"; exit 1 ;;
 esac
 st_raw="$(st_render "$st_home" "$WORK/pr.jsonl")"
@@ -802,6 +813,10 @@ esac
 case "$st_raw" in
   *$'\e[38;2;159;168;218m\e]8;;'"$bb"$'/10\a'*) echo "  OK -- an open one keeps PR_COLOR" ;;
   *) echo "  FAIL -- #10 lost its color"; exit 1 ;;
+esac
+case "$(printf '%s' "$st_raw" | strip)" in
+  *"main  #2 !17 #11 #10󰗠  "*) echo "  OK -- an approved Bitbucket PR gets a check, a merged one doesn't" ;;
+  *) echo "  FAIL -- Bitbucket approvals: $(printf '%s' "$st_raw" | strip)"; exit 1 ;;
 esac
 case "$(st_render "$st_home" "$WORK/pr.jsonl" COLOR_MODE=monochrome)" in
   *$'\e[9m\e]8;;'"$bb"$'/2\a'*) echo "  OK -- monochrome still strikes" ;;
@@ -886,6 +901,142 @@ case "$(st_render "$junk_home" "$WORK/pr.jsonl" PR_STATE_TTL=0)" in
   *$'\e[9m'*) echo "  FAIL -- a cache past 256KB was read"; exit 1 ;;
   *main*) echo "  OK -- a cache past 256KB isn't read" ;;
   *) echo "  FAIL -- an oversized cache lost the line"; exit 1 ;;
+esac
+
+# An approval comes back on the same lookup. The branch's own PR is asked too, first, whether or not anyone said it,
+# since GitHub calls one approval of two pending. A blank PR_APPROVED_ICON draws no check.
+gh_app=https://github.com/acme/app/pull
+user "\"see $gh_app/7 and $gh_app/8 and $gh_app/9\"" > "$WORK/pr-ok.jsonl"
+printf '5 OPEN 1\n7 OPEN 2\n8 OPEN 0\n9 MERGED 1\n' > "$WORK/ok-states"
+ok_home="$WORK/okhome"; mkdir -p "$ok_home/.claude"; ok_cache="$ok_home/.claude/statusline-prs.tsv"; : > "$st_log"
+ok_render() {  # [VAR=value...] -> the raw line, the branch's own PR pending review
+  local p own="{\"number\":5,\"url\":\"$gh_app/5\",\"review_state\":\"pending\"}"
+  p="$(cd "$WORK/repo" && payload "" "ok")"
+  p="${p/\"session_id\"/\"transcript_path\":\"$WORK/pr-ok.jsonl\",\"session_id\"}"
+  p="${p/\"session_id\"/\"pr\":$own,\"session_id\"}"
+  (cd "$WORK/repo" && env HOME="$ok_home" FAKE_PR_LOG="$st_log" FAKE_PR_STATES="$WORK/ok-states" "$@" \
+    bash "$ROOT/statusline.sh" <<< "$p")
+}
+ok_render > /dev/null
+settle "$ok_cache" /dev/null || { echo "  FAIL -- the approval lookups never wrote the cache"; exit 1; }
+case "$(tr '\n' ' ' < "$st_log")" in
+  "gh pr view $gh_app/5 --json state,reviews -q "*"/pull/9 "*"/pull/8 "*"/pull/7 "*)
+    echo "  OK -- the branch's own PR is asked first, though nothing said it" ;;
+  *) echo "  FAIL -- approval lookups: $(cat "$st_log")"; exit 1 ;;
+esac
+case "$(awk -F'\t' '{ sub(/.*\//, "", $1); print $1 "=" $2 }' "$ok_cache" | sort -n | tr '\n' ' ')" in
+  "5=approved 7=approved 8=open 9=merged ") echo "  OK -- an approval is kept with the state, none on a merged one" ;;
+  *) echo "  FAIL -- cached approvals: $(cat "$ok_cache")"; exit 1 ;;
+esac
+ok_raw="$(ok_render)"
+case "$(printf '%s' "$ok_raw" | strip)" in
+  *"main  #5󰗠 #9 #8 #7󰗠  "*) echo "  OK -- a check after each open PR with an approval, a pending own one too" ;;
+  *) echo "  FAIL -- with approvals: $(printf '%s' "$ok_raw" | strip)"; exit 1 ;;
+esac
+case "$ok_raw" in
+  *$'\e[38;2;102;187;106m󰗠'*) echo "  OK -- the check is the branch's green" ;;
+  *) echo "  FAIL -- the check isn't green: $(printf '%s' "$ok_raw" | cat -v)"; exit 1 ;;
+esac
+case "$(ok_render PR_APPROVED_ICON= | strip)" in
+  *"main  #5 #9 #8 #7  "*) echo "  OK -- a blank PR_APPROVED_ICON draws no check" ;;
+  *) echo "  FAIL -- blank PR_APPROVED_ICON: $(ok_render PR_APPROVED_ICON= | strip)"; exit 1 ;;
+esac
+
+echo ""
+echo "== tickets =="
+# A folder named for a Jira key is the session's ticket, linked to the site of a Jira link said for its project, else
+# acli's. Then the Jira and GitHub issues said in conversation, newest first. acli is logged in to acme, so a ticket on
+# another site is never asked about. The fakes answer PROJ-7 in progress, PROJ-9 done, the GitHub one open.
+tk_home="$WORK/tkhome"; mkdir -p "$tk_home/.claude" "$tk_home/.config/acli" "$WORK/PROJ-7"
+tk_cache="$tk_home/.claude/statusline-prs.tsv"; : > "$st_log"
+printf 'current_profile: c1:a1\nprofiles:\n    - site: acme.atlassian.net\n      cloud_id: c1\n' \
+  > "$tk_home/.config/acli/jira_config.yaml"
+printf 'PROJ-7 indeterminate\nPROJ-9 done\n3 OPEN\n' > "$WORK/tk-states"
+jira=https://acme.atlassian.net/browse
+{
+  user "\"see https://github.com/acme/app/issues/3 and https://jira.other.org/browse/ZED-4\""
+  user "[{\"tool_use_id\":\"t1\",\"type\":\"tool_result\",\"content\":\"$jira/PROJ-99 by someone else\"}]"
+  asst "{\"type\":\"text\",\"text\":\"Filed $jira/PROJ-9\"}"
+} > "$WORK/tk.jsonl"
+tk_render() {  # <home> <dir> <transcript> [VAR=value...] -> the raw line
+  local h=$1 dir=$2 t=$3 p; shift 3
+  p="$(cd "$dir" && payload "" "tk")"
+  p="${p/\"session_id\"/\"transcript_path\":\"$t\",\"session_id\"}"
+  (cd "$dir" && env HOME="$h" FAKE_PR_LOG="$st_log" FAKE_PR_STATES="$WORK/tk-states" "$@" \
+    bash "$ROOT/statusline.sh" <<< "$p")
+}
+tk_icon="$(cfg TICKET_ICON)"
+tk_raw="$(tk_render "$tk_home" "$WORK/PROJ-7" "$WORK/tk.jsonl" TICKET_MAX=4)"
+case "$(printf '%s' "$tk_raw" | strip)" in
+  *"PROJ-7  $tk_icon PROJ-9 ZED-4 #3  "*)
+    echo "  OK -- the folder's key leads, then tickets said in conversation, newest first, tool output left out" ;;
+  *) echo "  FAIL -- tickets: $(printf '%s' "$tk_raw" | strip)"; exit 1 ;;
+esac
+case "$tk_raw" in
+  *$'\e[38;2;176;190;197m\e]8;;'"$jira"$'/PROJ-7\a'"$tk_icon"*)
+    echo "  OK -- a key the folder shows isn't said twice, the icon links to it on the site said for its project" ;;
+  *) echo "  FAIL -- PROJ-7 isn't a blue grey link to acme: $(printf '%s' "$tk_raw" | cat -v)"; exit 1 ;;
+esac
+case "$(printf '%s' "$(tk_render "$tk_home" "$WORK/PROJ-7" "$WORK/tk.jsonl")" | strip)" in
+  *"$tk_icon PROJ-9  "*) echo "  OK -- TICKET_MAX (2) keeps the newest" ;;
+  *) echo "  FAIL -- the default TICKET_MAX didn't keep the newest two"; exit 1 ;;
+esac
+settle "$tk_cache" /dev/null || { echo "  FAIL -- the ticket lookups never wrote the cache"; exit 1; }
+tk_asked="acli jira workitem view PROJ-7 --json --fields status acli jira workitem view PROJ-9 --json --fields status"
+case "$(sort < "$st_log" | tr '\n' ' ')" in
+  "$tk_asked gh issue view https://github.com/acme/app/issues/3 --json state -q "*)
+    echo "  OK -- acli asks about its own site, gh about the issue" ;;
+  *) echo "  FAIL -- ticket lookups: $(cat "$st_log")"; exit 1 ;;
+esac
+case "$(awk -F'\t' '{ sub(/.*\//, "", $1); print $1 "=" $2 }' "$tk_cache" | sort | tr '\n' ' ')" in
+  "3=open PROJ-7=open PROJ-9=closed ZED-4=? ") echo "  OK -- done is closed, another site is kept as unknown" ;;
+  *) echo "  FAIL -- cached ticket states: $(cat "$tk_cache")"; exit 1 ;;
+esac
+case "$(tk_render "$tk_home" "$WORK/PROJ-7" "$WORK/tk.jsonl" TICKET_MAX=4)" in
+  *$'\e[38;5;240m\e[9m\e]8;;'"$jira"$'/PROJ-9\a'*) echo "  OK -- a done ticket strikes through in grey" ;;
+  *) echo "  FAIL -- PROJ-9 isn't struck"; exit 1 ;;
+esac
+# JIRA_URL wins, a branch's key counts as well as a folder's, and with no site to link to a bare key isn't shown.
+case "$(tk_render "$tk_home" "$WORK/PROJ-7" "$WORK/tk.jsonl" JIRA_URL=https://jira.example.com/)" in
+  *$'\e]8;;https://jira.example.com/browse/PROJ-7\a'*) echo "  OK -- JIRA_URL picks where a bare key links" ;;
+  *) echo "  FAIL -- JIRA_URL ignored"; exit 1 ;;
+esac
+git init -q -b feature/OPS-12-dedupe "$WORK/tkrepo" 2>/dev/null
+case "$(tk_render "$tk_home" "$WORK/tkrepo" /dev/null)" in
+  *$'\e]8;;https://acme.atlassian.net/browse/OPS-12\a'"$tk_icon"*)
+    echo "  OK -- a key in the branch links to the site acli uses, from the icon" ;;
+  *) echo "  FAIL -- no ticket from the branch: $(tk_render "$tk_home" "$WORK/tkrepo" /dev/null | strip)"; exit 1 ;;
+esac
+bare_home="$WORK/barehome"; mkdir -p "$bare_home/.claude"
+case "$(tk_render "$bare_home" "$WORK/tkrepo" /dev/null | strip)" in
+  *OPS-12*"$tk_icon"*|*"$tk_icon"*) echo "  FAIL -- a key with no site to link to still showed"; exit 1 ;;
+  *main*|*feature*) echo "  OK -- with no site to link to, a bare key isn't shown" ;;
+  *) echo "  FAIL -- the line went missing with no Jira site"; exit 1 ;;
+esac
+mkdir -p "$WORK/UTF-8"
+case "$(tk_render "$tk_home" "$WORK/UTF-8" /dev/null | strip)" in
+  *"$tk_icon"*) echo "  FAIL -- a folder named UTF-8 read as a ticket"; exit 1 ;;
+  *) echo "  OK -- version-like names aren't tickets" ;;
+esac
+for off in SHOW_TICKETS=0 TICKET_MAX=0; do
+  case "$(tk_render "$tk_home" "$WORK/PROJ-7" "$WORK/tk.jsonl" "$off" | strip)" in
+    *"$tk_icon"*) echo "  FAIL -- $off still shows tickets"; exit 1 ;;
+    *"PROJ-7"*) echo "  OK -- $off hides them" ;;
+    *) echo "  FAIL -- $off lost the folder"; exit 1 ;;
+  esac
+done
+case "$(tk_render "$tk_home" "$WORK/PROJ-7" "$WORK/tk.jsonl" TICKET_ICON= | strip)" in
+  *"PROJ-7  PROJ-7 PROJ-9  "*) echo "  OK -- a blank TICKET_ICON leaves the keys" ;;
+  *) echo "  FAIL -- blank TICKET_ICON hid the keys"; exit 1 ;;
+esac
+# No acli on PATH and a Jira ticket is a plain link, never asked about.
+mkdir -p "$WORK/bin-noacli"; ln -sf "$WORK/bin/gh" "$WORK/bin-noacli/gh"
+na_home="$WORK/nahome"; mkdir -p "$na_home/.claude"; cp -R "$tk_home/.config" "$na_home/"; : > "$st_log"
+case "$(tk_render "$na_home" "$WORK/PROJ-7" "$WORK/tk.jsonl" PATH="$WORK/bin-noacli:/usr/bin:/bin" | strip)" in
+  *"$tk_icon PROJ-9  "*) sleep 0.5
+    if /usr/bin/grep -q acli "$st_log"; then echo "  FAIL -- asked acli with none on PATH"; exit 1
+    else echo "  OK -- with no acli, Jira tickets are plain links and nothing asks"; fi ;;
+  *) echo "  FAIL -- with no acli the tickets went missing"; exit 1 ;;
 esac
 
 echo ""
